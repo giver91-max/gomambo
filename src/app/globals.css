@@ -3,6 +3,8 @@
 @import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
+/* A phone held sideways: full-screen steps lay out in a row (licence corner editor). */
+@custom-variant short-landscape (@media (orientation: landscape) and (max-height: 500px));
 
 @layer utilities {
   .text-balance {

@@ -76,7 +76,8 @@ function fitWithin(width: number, height: number): { width: number; height: numb
   };
 }
 
-async function canvasToJpeg(canvas: HTMLCanvasElement): Promise<Blob | null> {
+/** The canvas as a JPEG under TARGET_MAX_BYTES (quality 0.9, then 0.8, then 0.7). */
+export async function canvasToJpeg(canvas: HTMLCanvasElement): Promise<Blob | null> {
   for (const quality of [VERIFICATION_JPEG_QUALITY, 0.8, 0.7]) {
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", quality)
@@ -109,7 +110,8 @@ export async function captureVideoFrame(
   return canvasToJpeg(canvas);
 }
 
-type Decoded = { source: CanvasImageSource; width: number; height: number; release: () => void };
+export type DecodedImage = { source: CanvasImageSource; width: number; height: number; release: () => void };
+type Decoded = DecodedImage;
 
 async function decodeImage(file: Blob): Promise<Decoded> {
   if (typeof createImageBitmap === "function") {
@@ -146,6 +148,32 @@ async function decodeImage(file: Blob): Promise<Decoded> {
 }
 
 /**
+ * A photo picked from disk (or taken with the phone's own camera), decoded
+ * at full resolution and upright (EXIF orientation applied), with the same
+ * checks and messages as normaliseVerificationPhoto. The caller must call
+ * release() when done with it.
+ *
+ * @throws VerificationImageError with the message to show.
+ */
+export async function loadVerificationImage(file: File): Promise<DecodedImage> {
+  if (file.type === "image/svg+xml" || (file.type !== "" && !file.type.startsWith("image/"))) {
+    throw new VerificationImageError(NOT_AN_IMAGE_MESSAGE);
+  }
+  if (file.size > MAX_SOURCE_BYTES) throw new VerificationImageError(TOO_LARGE_SOURCE_MESSAGE);
+  let decoded: Decoded;
+  try {
+    decoded = await decodeImage(file);
+  } catch {
+    throw new VerificationImageError(UNREADABLE_IMAGE_MESSAGE);
+  }
+  if (!decoded.width || !decoded.height) {
+    decoded.release();
+    throw new VerificationImageError(UNREADABLE_IMAGE_MESSAGE);
+  }
+  return decoded;
+}
+
+/**
  * A photo picked from disk, turned into a JPEG Rekognition will take: decoded
  * by the browser (so anything it cannot show — HEIC in Chrome, a renamed text
  * file — is refused here with a clear message instead of reaching the admin
@@ -155,20 +183,8 @@ async function decodeImage(file: Blob): Promise<Decoded> {
  * @throws VerificationImageError with the message to show.
  */
 export async function normaliseVerificationPhoto(file: File, baseName: string): Promise<File> {
-  if (file.type === "image/svg+xml" || (file.type !== "" && !file.type.startsWith("image/"))) {
-    throw new VerificationImageError(NOT_AN_IMAGE_MESSAGE);
-  }
-  if (file.size > MAX_SOURCE_BYTES) throw new VerificationImageError(TOO_LARGE_SOURCE_MESSAGE);
-
-  let decoded: Decoded;
+  const decoded = await loadVerificationImage(file);
   try {
-    decoded = await decodeImage(file);
-  } catch {
-    throw new VerificationImageError(UNREADABLE_IMAGE_MESSAGE);
-  }
-
-  try {
-    if (!decoded.width || !decoded.height) throw new VerificationImageError(UNREADABLE_IMAGE_MESSAGE);
     const { width, height } = fitWithin(decoded.width, decoded.height);
     const canvas = document.createElement("canvas");
     canvas.width = width;

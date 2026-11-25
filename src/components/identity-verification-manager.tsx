@@ -6,16 +6,34 @@ import { createClient } from "@/lib/supabase/client";
 import { submitIdentityVerification } from "@/app/dashboard/profile/identity-actions";
 import { cancelDocumentReplacement } from "@/app/dashboard/profile/verification-handoff-actions";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { SelfieCapture } from "@/components/selfie-capture";
 import { VerificationQrPanel, useCoarsePointer } from "@/components/verification-qr-panel";
+import {
+  LicencePhotoReview,
+  nextPaint,
+  useObjectUrl,
+  type QualityGateMemory,
+} from "@/components/licence-photo-review";
 import type { IdentityVerificationStatus } from "@/types/database";
 import { BIOMETRIC_CONSENT_TEXT } from "@/lib/terms";
 import {
-  UNREADABLE_IMAGE_MESSAGE,
-  VerificationImageError,
-  normaliseVerificationPhoto,
-} from "@/lib/verification-image";
+  loadLicenceFile,
+  prepareLicencePhoto,
+  type LicenceSource,
+  type PreparedLicence,
+} from "@/lib/licence-photo";
+import { UNREADABLE_IMAGE_MESSAGE, VerificationImageError } from "@/lib/verification-image";
+
+type LicenceSide = "front" | "back";
+
+function releaseAdjusting(a: { source: LicenceSource; prepared: PreparedLicence } | null) {
+  if (!a) return;
+  a.source.release();
+  a.prepared.preview.width = 0;
+  a.prepared.preview.height = 0;
+}
 
 const statusLabel: Record<IdentityVerificationStatus, string> = {
   pending: "Oczekuje na weryfikację",
@@ -85,7 +103,38 @@ export function IdentityVerificationManager({
   const [isPending, startTransition] = useTransition();
   const frontInputRef = useRef<HTMLInputElement>(null);
   const backInputRef = useRef<HTMLInputElement>(null);
+  const frontBtnRef = useRef<HTMLButtonElement>(null);
+  const backBtnRef = useRef<HTMLButtonElement>(null);
+  // The side whose button gets the focus back once the corner editor has
+  // closed (it held the focus, and the buttons were disabled until then).
+  const refocusRef = useRef<LicenceSide | null>(null);
   const isTouch = useCoarsePointer();
+  // The licence photo being fitted: corners → straightened card → only that
+  // is kept. A photo of the whole table never reaches the upload.
+  const [adjusting, setAdjusting] = useState<{
+    id: number;
+    side: LicenceSide;
+    source: LicenceSource;
+    prepared: PreparedLicence;
+  } | null>(null);
+  const adjustCount = useRef(0);
+  const adjustingRef = useRef(adjusting);
+  adjustingRef.current = adjusting;
+  // Weak-photo attempts per side survive "Wybierz inne zdjęcie".
+  const frontGate = useRef<QualityGateMemory>({ weak: 0, overridden: false });
+  const backGate = useRef<QualityGateMemory>({ weak: 0, overridden: false });
+  const frontThumb = useObjectUrl(front);
+  const backThumb = useObjectUrl(back);
+
+  useEffect(() => () => releaseAdjusting(adjustingRef.current), []);
+
+  // After the commit that closed the editor, when the buttons are enabled again.
+  useEffect(() => {
+    if (adjusting || !refocusRef.current) return;
+    const side = refocusRef.current;
+    refocusRef.current = null;
+    (side === "front" ? frontBtnRef : backBtnRef).current?.focus();
+  }, [adjusting]);
 
   // The status arrives as a prop, but finishing on the phone only refreshes
   // the page (router.refresh), which keeps this component's state — so the
@@ -100,21 +149,29 @@ export function IdentityVerificationManager({
 
   const submitted = Boolean(initialDocumentUrl);
 
-  function pick(side: "front" | "back") {
+  function pick(side: LicenceSide) {
     return async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = "";
       if (!file) return;
       setError(null);
+      releaseAdjusting(adjustingRef.current);
+      setAdjusting(null);
       setPreparing(side);
+      await nextPaint();
+      let source: LicenceSource | null = null;
       try {
-        // Re-encoded to a JPEG Rekognition can take before anything is
-        // uploaded — see lib/verification-image.ts. A file the browser
-        // cannot decode (HEIC in Chrome) is refused here, with the fix.
-        const photo = await normaliseVerificationPhoto(file, side);
-        if (side === "front") setFront(photo);
-        else setBack(photo);
+        // Decoded at full resolution with the same checks as before (a file
+        // the browser cannot decode — HEIC in Chrome — is refused here, with
+        // the fix), then the card is looked for on a small copy. What gets
+        // uploaded is only the straightened card (LicencePhotoReview), as a
+        // JPEG Rekognition can take — see lib/licence-photo.ts.
+        source = await loadLicenceFile(file);
+        const prepared = prepareLicencePhoto(source);
+        adjustCount.current += 1;
+        setAdjusting({ id: adjustCount.current, side, source, prepared });
       } catch (err) {
+        source?.release();
         setError(err instanceof VerificationImageError ? err.message : UNREADABLE_IMAGE_MESSAGE);
       } finally {
         setPreparing(null);
@@ -122,8 +179,28 @@ export function IdentityVerificationManager({
     };
   }
 
+  /** Closes the corner editor; `returnFocus`: to its side's button (not when a file picker opens next). */
+  function closeAdjusting(returnFocus = true) {
+    const a = adjustingRef.current;
+    refocusRef.current = returnFocus && a ? a.side : null;
+    releaseAdjusting(a);
+    setAdjusting(null);
+  }
+
+  function confirmLicence(side: LicenceSide, blob: Blob) {
+    const photo = new File([blob], `${side}.jpg`, { type: "image/jpeg" });
+    if (side === "front") setFront(photo);
+    else setBack(photo);
+    closeAdjusting();
+  }
+
+  function pickAnother(side: LicenceSide) {
+    closeAdjusting(false);
+    (side === "front" ? frontInputRef : backInputRef).current?.click();
+  }
+
   const ready = Boolean(front && back && selfie && consent);
-  const busy = isPending || preparing !== null;
+  const busy = isPending || preparing !== null || adjusting !== null;
 
   function startReplacing() {
     if (
@@ -309,10 +386,18 @@ export function IdentityVerificationManager({
 
           <div className="space-y-3 rounded-lg border p-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Button
+              {frontThumb && (
+                // eslint-disable-next-line @next/next/no-img-element -- local blob preview
+                <img
+                  src={frontThumb}
+                  alt="Podgląd: przód prawa jazdy"
+                  className="h-10 w-auto rounded border"
+                />
+              )}
+              <button
+                ref={frontBtnRef}
                 type="button"
-                variant={front ? "secondary" : "outline"}
-                size="sm"
+                className={cn(buttonVariants({ variant: front ? "secondary" : "outline", size: "sm" }))}
                 disabled={busy}
                 onClick={() => frontInputRef.current?.click()}
               >
@@ -321,7 +406,7 @@ export function IdentityVerificationManager({
                   : front
                     ? "✓ Przód prawa jazdy"
                     : "1. Dodaj przód prawa jazdy"}
-              </Button>
+              </button>
               <input
                 ref={frontInputRef}
                 type="file"
@@ -330,10 +415,18 @@ export function IdentityVerificationManager({
                 onChange={pick("front")}
               />
 
-              <Button
+              {backThumb && (
+                // eslint-disable-next-line @next/next/no-img-element -- local blob preview
+                <img
+                  src={backThumb}
+                  alt="Podgląd: tył prawa jazdy"
+                  className="h-10 w-auto rounded border"
+                />
+              )}
+              <button
+                ref={backBtnRef}
                 type="button"
-                variant={back ? "secondary" : "outline"}
-                size="sm"
+                className={cn(buttonVariants({ variant: back ? "secondary" : "outline", size: "sm" }))}
                 disabled={busy}
                 onClick={() => backInputRef.current?.click()}
               >
@@ -342,7 +435,7 @@ export function IdentityVerificationManager({
                   : back
                     ? "✓ Tył prawa jazdy"
                     : "2. Dodaj tył prawa jazdy"}
-              </Button>
+              </button>
               <input
                 ref={backInputRef}
                 type="file"
@@ -363,6 +456,20 @@ export function IdentityVerificationManager({
                 </Button>
               )}
             </div>
+
+            {adjusting && (
+              <LicencePhotoReview
+                key={adjusting.id}
+                source={adjusting.source}
+                prepared={adjusting.prepared}
+                side={adjusting.side}
+                retakeLabel="Wybierz inne zdjęcie"
+                onRetake={() => pickAnother(adjusting.side)}
+                onCancel={() => closeAdjusting()}
+                onConfirm={(blob) => confirmLicence(adjusting.side, blob)}
+                gate={adjusting.side === "front" ? frontGate : backGate}
+              />
+            )}
 
             {capturing && (
               <SelfieCapture

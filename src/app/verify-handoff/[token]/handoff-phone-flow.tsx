@@ -378,6 +378,7 @@ export function HandoffPhoneFlow({
         {error && <p className="text-sm text-destructive">{error}</p>}
         <DocumentPhotoCapture
           key="front"
+          side="front"
           label="Zrób zdjęcie przodu prawa jazdy"
           isSubmitting={isPending}
           onConfirm={(blob) => uploadDocumentPhoto("front", blob, "back")}
@@ -393,6 +394,7 @@ export function HandoffPhoneFlow({
         {error && <p className="text-sm text-destructive">{error}</p>}
         <DocumentPhotoCapture
           key="back"
+          side="back"
           label="Zrób zdjęcie tyłu prawa jazdy"
           isSubmitting={isPending}
           autoStart
