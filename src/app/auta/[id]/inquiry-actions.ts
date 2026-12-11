@@ -11,6 +11,7 @@ import { notifyUser } from "@/lib/notify-user";
 import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
 import { depositFee, roundPln } from "@/lib/deposit";
+import { maintenanceBlocksBooking } from "@/lib/maintenance";
 
 export type InquiryState = { error: string | null; success?: boolean };
 
@@ -30,6 +31,14 @@ export async function sendInquiry(
 
   if (!user) {
     return { error: "Zaloguj się, aby wysłać zapytanie o wynajem." };
+  }
+
+  // Maintenance mode hides the catalogue, but this action can be called
+  // without the page (its id is in the JS bundle) and would create a real,
+  // possibly instantly confirmed booking. Same rule as the car page.
+  const maintenanceBlock = await maintenanceBlocksBooking(supabase, user.id);
+  if (maintenanceBlock) {
+    return { error: maintenanceBlock };
   }
 
   const { status: verificationStatus } = await getVerificationStatus(supabase, user.id);

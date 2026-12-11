@@ -20,6 +20,7 @@ import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
 import type { BookingDeposit, BookingStatus, CancellationPolicy } from "@/types/database";
 import { formatZl } from "@/lib/deposit";
+import { maintenanceBlocksSettlement } from "@/lib/maintenance";
 
 // A retention reason is shown to the renter and kept as GoMambo's case
 // record; long enough for a real description, short enough for a mail.
@@ -652,7 +653,7 @@ export async function requestExtraCharge(
   const { data: booking } = await supabase
     .from("bookings")
     .select(
-      `owner_id, renter_id, status,
+      `owner_id, renter_id, status, payment_status,
        cars(brand, model, owner:profiles!cars_owner_id_fkey(stripe_connect_account_id, stripe_connect_onboarded))`
     )
     .eq("id", bookingId)
@@ -661,6 +662,11 @@ export async function requestExtraCharge(
   if (!booking || booking.owner_id !== user.id) {
     return { error: "Nie masz dostępu do tej rezerwacji." };
   }
+  // Raising an extra charge opens a payment for the renter. On a rental that
+  // is already paid it settles a trip and goes through; on an unpaid one it is
+  // held back during maintenance like any other first payment.
+  const maintenanceBlock = await maintenanceBlocksSettlement(supabase, user.id, booking.payment_status);
+  if (maintenanceBlock) return { error: maintenanceBlock };
   if (booking.status !== "accepted" && booking.status !== "completed") {
     return { error: "Można zgłosić dopłatę tylko dla potwierdzonego lub zakończonego wynajmu." };
   }
