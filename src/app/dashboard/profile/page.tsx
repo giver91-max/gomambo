@@ -15,6 +15,7 @@ import { DeleteAccountButton } from "./delete-account-button";
 import { ScrollToVerification } from "./scroll-to-verification";
 import { isConnectAccountOnboarded, stripeMode } from "@/lib/stripe";
 import { SITE_URL } from "@/lib/site";
+import { isSmsConfigured } from "@/lib/sms";
 
 export default async function ProfilePage() {
   const supabase = await createClient();
@@ -133,6 +134,7 @@ export default async function ProfilePage() {
             initialEmailEnabled={profile.notify_email}
             initialSmsEnabled={profile.notify_sms}
             hasPhone={Boolean(profile.phone)}
+            smsAvailable={isSmsConfigured()}
           />
         </CardContent>
       </Card>

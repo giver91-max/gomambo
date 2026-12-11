@@ -29,13 +29,10 @@ import type { CarDraftResult, CarFormState } from "@/app/dashboard/cars/actions"
  * as explained in dashboard/cars/actions.ts.
  */
 
-// Checked in every action, not left to /admin's middleware: a server action
-// is a POST anyone can send to any page. Returned rather than thrown — in
-// production Next replaces a thrown message with a generic English one.
-async function adminGate(): Promise<{ adminId: string; error: null } | { adminId: null; error: string }> {
-  const guard = await checkAdmin();
-  return guard.ok ? { adminId: guard.user.id, error: null } : { adminId: null, error: guard.error };
-}
+// Every action below starts with checkAdmin() itself instead of relying on
+// /admin's middleware: a server action is a POST anyone can send to any
+// page. Its error is returned rather than thrown — in production Next
+// replaces a thrown message with a generic English one.
 
 /** The same two gates createCar (dashboard/cars/actions.ts) applies, worded for the admin. */
 async function listingGate(
@@ -72,8 +69,8 @@ export async function adminCreateCarDraft(
   _prevState: CarFormState,
   formData: FormData
 ): Promise<CarDraftResult> {
-  const g = await adminGate();
-  if (g.error !== null) return { error: g.error };
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
   const admin = createAdminClient();
 
   const gate = await listingGate(admin, ownerId);
@@ -121,7 +118,8 @@ export async function adminCreateCarDraft(
 
 /** Undo a draft whose uploads failed. Only ever an unpublished one. */
 export async function adminDeleteCarDraft(carId: string): Promise<void> {
-  if ((await adminGate()).error !== null) return;
+  const guard = await checkAdmin();
+  if (!guard.ok) return;
   await createAdminClient().from("cars").delete().eq("id", carId).eq("status", "pending");
 }
 
@@ -131,9 +129,9 @@ export async function adminAttachCarImages(
   images: { path: string; position: number }[],
   insuranceDocumentPath: string
 ): Promise<{ error: string | null }> {
-  const g = await adminGate();
-  if (g.error !== null) return { error: g.error };
-  const adminId = g.adminId;
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const adminId = guard.user.id;
   const admin = createAdminClient();
 
   if (images.length === 0) return { error: "Dodaj przynajmniej jedno zdjęcie auta." };

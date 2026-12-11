@@ -7,6 +7,7 @@ import { BackButton } from "@/components/back-button";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { SITE_NAME } from "@/lib/site";
+import { DEPOSIT_OBJECTION_DAYS, DEPOSIT_REQUEST_LEAD_DAYS, DEPOSIT_REVIEW_DAYS } from "@/lib/deposit";
 import { EarningsCalculator } from "./earnings-calculator";
 
 const TITLE = "Zostań właścicielem — wynajmuj auto lub flotę na GoMambo";
@@ -112,8 +113,10 @@ const FLEET_FEATURES = [
 ];
 
 // Answers to what owners actually ask before they add a car. Nothing here may
-// promise more than the product does today: damage rules and payout timing
-// are announced before renting opens (Rafał, 2026-11-07), not invented here.
+// promise more than the product does today. The damage answer describes the
+// deposit as it works since migration 0052 (lib/deposit.ts — the numbers come
+// from there); payout timing is still announced before renting opens (Rafał,
+// 2026-11-07), not invented here.
 const OWNER_FAQ = (maintenance: boolean) => [
   ...(maintenance
     ? [
@@ -133,7 +136,7 @@ const OWNER_FAQ = (maintenance: boolean) => [
   },
   {
     q: "Co, jeśli najemca uszkodzi auto?",
-    a: "Zasady dotyczące szkód i kaucji ogłosimy przed startem wynajmu. Już teraz warto zapytać swojego ubezpieczyciela, czy Twoje AC obejmuje odpłatny wynajem — wiele polis tego nie obejmuje. GoMambo nie jest ubezpieczycielem.",
+    a: `W ogłoszeniu możesz ustalić kaucję zwrotną. Najemca wpłaca ją kartą lub BLIK-iem zwykle ${DEPOSIT_REQUEST_LEAD_DAYS} dni przed odbiorem, a GoMambo przechowuje ją do rozliczenia wynajmu. Po zwrocie auta masz ${DEPOSIT_REVIEW_DAYS} dni na jego sprawdzenie: gdy potwierdzisz, że wszystko jest w porządku, kaucja od razu wraca do najemcy, a jeśli się nie odezwiesz, zwrócimy ją automatycznie po ${DEPOSIT_REVIEW_DAYS} dniach. Jeśli auto jest uszkodzone, w tym czasie możesz zatrzymać część kaucji albo całą — podajesz kwotę i opisujesz szkodę, najlepiej ze zdjęciami. Najemca ma ${DEPOSIT_OBJECTION_DAYS} dni na sprzeciw: bez sprzeciwu przelejemy zatrzymaną kwotę na Twoje konto do wypłat, a po sprzeciwie sprawę rozstrzygnie GoMambo. Kaucja nie jest ubezpieczeniem i może nie pokryć większej szkody — zapytaj swojego ubezpieczyciela, czy Twoje AC obejmuje odpłatny wynajem, bo wiele polis tego nie obejmuje. GoMambo nie jest ubezpieczycielem.`,
   },
   {
     q: "Co muszę przygotować?",

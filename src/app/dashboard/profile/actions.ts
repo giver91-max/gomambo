@@ -7,6 +7,7 @@ import { createClient as createSupabaseClient, type AuthError } from "@supabase/
 import { createClient } from "@/lib/supabase/server";
 import { authErrorMessage } from "@/app/(auth)/auth-errors";
 import { hasVerifiedFactor } from "@/lib/admin-mfa";
+import { isSmsConfigured } from "@/lib/sms";
 import type { Database } from "@/types/database";
 
 export type ProfileState = { error: string | null; success?: boolean };
@@ -199,7 +200,11 @@ export async function updateNotificationPrefs(
 ): Promise<{ error: string | null }> {
   const { supabase, user } = await requireUser();
   const notifyEmail = formData.get("notify_email") === "on";
-  const notifySms = formData.get("notify_sms") === "on";
+  // No SMS provider configured = no text message can go out, and the switch
+  // is shown as "Wkrótce" (notification-form.tsx). notify_sms is then left
+  // exactly as saved, so a choice made earlier survives until SMS starts.
+  const smsAvailable = isSmsConfigured();
+  const notifySms = smsAvailable && formData.get("notify_sms") === "on";
 
   if (notifySms) {
     const { data: profile } = await supabase.from("profiles").select("phone").eq("id", user.id).single();
@@ -210,7 +215,11 @@ export async function updateNotificationPrefs(
 
   const { error } = await supabase
     .from("profiles")
-    .update({ notify_email: notifyEmail, notify_sms: notifySms })
+    .update(
+      smsAvailable
+        ? { notify_email: notifyEmail, notify_sms: notifySms }
+        : { notify_email: notifyEmail }
+    )
     .eq("id", user.id);
 
   if (error) {

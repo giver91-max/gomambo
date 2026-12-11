@@ -2,16 +2,20 @@
 
 import { useState, useTransition } from "react";
 import { updateNotificationPrefs } from "./actions";
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 export function NotificationForm({
   initialEmailEnabled,
   initialSmsEnabled,
   hasPhone,
+  smsAvailable,
 }: {
   initialEmailEnabled: boolean;
   initialSmsEnabled: boolean;
   hasPhone: boolean;
+  /** isSmsConfigured() on the server: without an SMS provider nothing would be sent. */
+  smsAvailable: boolean;
 }) {
   const [emailEnabled, setEmailEnabled] = useState(initialEmailEnabled);
   const [smsEnabled, setSmsEnabled] = useState(initialSmsEnabled);
@@ -82,34 +86,64 @@ export function NotificationForm({
         </button>
       </div>
 
-      <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
-        <div>
-          <p className="font-medium">Powiadomienia SMS</p>
-          <p className="text-sm text-muted-foreground">
-            {hasPhone
-              ? "Najważniejsze aktualizacje (rezerwacje, płatności) na Twój numer telefonu."
-              : "Podaj numer telefonu powyżej, żeby włączyć."}
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={smsEnabled}
-          disabled={isPending || !hasPhone}
-          onClick={() => handleSmsToggle(!smsEnabled)}
-          className={cn(
-            "relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50",
-            smsEnabled ? "bg-primary" : "bg-muted"
-          )}
-        >
-          <span
+      {/* Until an SMS provider is configured no text message goes out, so the
+          row stays visible but is marked as coming and cannot be switched —
+          a switch that silently does nothing is worse than none (the same
+          rule as the SMS route in verification-required-notice.tsx). A saved
+          choice is kept as it is: the server does not touch notify_sms
+          while SMS is unavailable. */}
+      {smsAvailable ? (
+        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+          <div>
+            <p className="font-medium">Powiadomienia SMS</p>
+            <p className="text-sm text-muted-foreground">
+              {hasPhone
+                ? "Najważniejsze aktualizacje (rezerwacje, płatności) na Twój numer telefonu."
+                : "Podaj numer telefonu powyżej, żeby włączyć."}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={smsEnabled}
+            disabled={isPending || !hasPhone}
+            onClick={() => handleSmsToggle(!smsEnabled)}
             className={cn(
-              "absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform",
-              smsEnabled ? "translate-x-5" : "translate-x-0"
+              "relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50",
+              smsEnabled ? "bg-primary" : "bg-muted"
             )}
-          />
-        </button>
-      </div>
+          >
+            <span
+              className={cn(
+                "absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform",
+                smsEnabled ? "translate-x-5" : "translate-x-0"
+              )}
+            />
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+          <div>
+            <p className="flex flex-wrap items-center gap-2 font-medium">
+              Powiadomienia SMS <Badge variant="secondary">Wkrótce</Badge>
+            </p>
+            <p className="text-sm text-muted-foreground">
+              Powiadomienia SMS uruchomimy wkrótce. Do tego czasu wszystkie powiadomienia znajdziesz
+              w panelu GoMambo, a jeśli masz włączone powiadomienia e-mail — także w skrzynce.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={false}
+            aria-label="Powiadomienia SMS — wkrótce"
+            disabled
+            className="relative h-6 w-11 shrink-0 rounded-full bg-muted transition-colors disabled:opacity-50"
+          >
+            <span className="absolute top-0.5 left-0.5 h-5 w-5 translate-x-0 rounded-full bg-white shadow transition-transform" />
+          </button>
+        </div>
+      )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
       {saved && !error && <p className="text-sm text-muted-foreground">Zapisano.</p>}
