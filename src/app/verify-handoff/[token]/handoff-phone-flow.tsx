@@ -18,7 +18,7 @@ import type {
   HandoffStatus,
   IdentityVerificationStatus,
 } from "@/types/database";
-import { BIOMETRIC_CONSENT_TEXT } from "@/lib/terms";
+import { BIOMETRIC_CONSENT_DETAILS, BIOMETRIC_CONSENT_TEXT } from "@/lib/terms";
 import { VERIFICATION_PATH } from "@/lib/links";
 
 type Step =
@@ -99,6 +99,10 @@ export function HandoffPhoneFlow({
         ? "selfie"
         : "finalize";
   const [consentGiven, setConsentGiven] = useState(false);
+  // Whether the consent screen was passed in this page view. A reloaded
+  // finished session never shows it, so its retry must not send the
+  // checkbox's untouched "false" — the choice stored with the photos decides.
+  const [consentChosen, setConsentChosen] = useState(false);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [finalizeError, setFinalizeError] = useState<string | null>(null);
@@ -115,6 +119,9 @@ export function HandoffPhoneFlow({
   // guess: telling someone "potwierdzone" while the desktop still says
   // "czeka na weryfikację" is the bug this flag exists to prevent.
   const [approved, setApproved] = useState(false);
+  // Sent without the biometric consent: a human reviews the photos, so there
+  // is no automatic result to report and no retake to offer.
+  const [manual, setManual] = useState(false);
   const [isPending, startTransition] = useTransition();
 
   // Reload of a finished session: finalizeHandoff returns the stored outcome
@@ -141,6 +148,7 @@ export function HandoffPhoneFlow({
         setFinalResult(result.result ?? null);
         setApproved(result.approved ?? false);
         setVerificationStatus(result.status ?? null);
+        setManual(result.manual ?? false);
         setStep("done");
       })
       .catch((err) => {
@@ -207,12 +215,13 @@ export function HandoffPhoneFlow({
     });
   }
 
-  function runFinalize() {
+  /** `consentKnown`: the consent screen was passed in this page view (see consentChosen). */
+  function runFinalize(consentKnown: boolean = consentChosen) {
     setFinalizeError(null);
     setFinalizeTerminal(false);
     startTransition(async () => {
       try {
-        const result = await finalizeHandoff(token);
+        const result = await finalizeHandoff(token, consentKnown ? consentGiven : undefined);
         if (result.error) {
           setFinalizeError(result.error);
           setFinalizeTerminal(result.terminal ?? false);
@@ -221,12 +230,16 @@ export function HandoffPhoneFlow({
         setFinalResult(result.result ?? null);
         setApproved(result.approved ?? false);
         setVerificationStatus(result.status ?? null);
+        setManual(result.manual ?? false);
         // Offer a retake only when retaking could plausibly change the
         // outcome — i.e. the faces didn't match. If they matched but the
         // automatic approval didn't fire (score just under the bar, or the
         // expiry date unreadable), another selfie won't fix it and a human
-        // is already looking.
-        setStep(result.approved || result.result === "match" ? "done" : "review_needed");
+        // is already looking. Nothing was compared without the consent, so
+        // there is nothing a retake could change either.
+        setStep(
+          result.approved || result.result === "match" || result.manual ? "done" : "review_needed"
+        );
       } catch (err) {
         setFinalizeError(toErrorMessage(err));
       }
@@ -319,11 +332,12 @@ export function HandoffPhoneFlow({
   if (step === "consent") {
     return (
       <div className="flex flex-col items-center gap-4 text-center">
-        <h1 className="text-2xl font-bold">Zgoda na przetwarzanie wizerunku</h1>
+        <h1 className="text-2xl font-bold">Porównanie twarzy — zgoda (dobrowolna)</h1>
         <p className="text-base text-muted-foreground">
-          Za chwilę zrobisz zdjęcia prawa jazdy (przód i tył) oraz selfie. Selfie zostanie
-          automatycznie porównane ze zdjęciem dokumentu — wynik pomaga naszemu zespołowi
-          potwierdzić Twoją tożsamość.
+          Za chwilę zrobisz zdjęcia prawa jazdy (przód i tył) oraz selfie. Za Twoją zgodą selfie
+          zostanie automatycznie porównane ze zdjęciem w dokumencie — wtedy konto może zostać
+          zatwierdzone od razu. Bez zgody zdjęcia sprawdzi człowiek z zespołu GoMambo, zwykle w
+          ciągu 24 godzin.
         </p>
         <label className="flex items-start gap-3 text-left text-sm">
           <input
@@ -339,13 +353,18 @@ export function HandoffPhoneFlow({
             </a>
           </span>
         </label>
+        <ul className="list-disc space-y-1 pl-5 text-left text-xs text-muted-foreground">
+          {BIOMETRIC_CONSENT_DETAILS.map((detail) => (
+            <li key={detail}>{detail}</li>
+          ))}
+        </ul>
         {resumeAt !== "front" && (
           <p className="text-sm text-muted-foreground">
             {resumeAt === "back"
               ? "Przód prawa jazdy jest już zapisany — zaczniesz od tyłu."
               : resumeAt === "selfie"
                 ? "Oba zdjęcia prawa jazdy są już zapisane — zostało selfie."
-                : "Wszystkie zdjęcia są już zapisane — po zgodzie dokończymy weryfikację."}
+                : "Wszystkie zdjęcia są już zapisane — dokończymy weryfikację."}
           </p>
         )}
         {error && <p className="text-sm text-destructive">{error}</p>}
@@ -353,8 +372,9 @@ export function HandoffPhoneFlow({
           type="button"
           size="lg"
           className="w-full"
-          disabled={!consentGiven || isPending}
+          disabled={isPending}
           onClick={() => {
+            setConsentChosen(true);
             if (resumeAt !== "finalize") {
               setStep(resumeAt);
               return;
@@ -362,10 +382,10 @@ export function HandoffPhoneFlow({
             // All three photos are in but no result was saved (the finalize
             // request was lost): finish with them rather than ask for more.
             setStep("finalizing");
-            runFinalize();
+            runFinalize(true);
           }}
         >
-          Dalej
+          {consentGiven ? "Dalej" : "Dalej bez porównania twarzy"}
         </Button>
       </div>
     );
@@ -445,7 +465,7 @@ export function HandoffPhoneFlow({
         {finalizeError && (
           <div className="flex flex-col items-center gap-3">
             <p className="text-sm text-destructive">{finalizeError}</p>
-            <Button type="button" size="lg" disabled={isPending} onClick={runFinalize}>
+            <Button type="button" size="lg" disabled={isPending} onClick={() => runFinalize()}>
               {isPending ? "Ponawianie…" : "Spróbuj ponownie"}
             </Button>
           </div>
@@ -499,6 +519,21 @@ export function HandoffPhoneFlow({
     );
   }
 
+  // Reloading a finished session after the biometric consent was withdrawn
+  // in the profile: the verification has to be done again.
+  if (verificationStatus === "withdrawn") {
+    return (
+      <div className="flex flex-col items-center gap-4 text-center">
+        <h1 className="text-2xl font-bold">Weryfikacja do powtórzenia</h1>
+        <p className="text-base text-muted-foreground">
+          Zgoda na porównanie twarzy została wycofana. Aby znów dodawać auta i rezerwować, wyślij
+          zdjęcia ponownie w profilu na GoMambo, w sekcji „Weryfikacja tożsamości”.
+        </p>
+        <ContinueLink href={VERIFICATION_PATH} />
+      </div>
+    );
+  }
+
   // Only reachable by reloading a finished session after an admin rejected
   // it — the reason and the way forward are on the profile.
   if (verificationStatus === "rejected") {
@@ -517,15 +552,25 @@ export function HandoffPhoneFlow({
   return (
     <div className="flex flex-col items-center gap-4 text-center">
       <h1 className="text-2xl font-bold">Zdjęcia przesłane ✓</h1>
-      {finalResult === "match" && (
-        <p className="text-base text-primary">
-          Zdjęcia pasują do siebie — automatyczne porównanie wypadło dobrze.
+      {manual ? (
+        <p className="text-base text-muted-foreground">
+          Zdjęcia sprawdzi człowiek z zespołu GoMambo — zwykle w ciągu 24 godzin. Nie
+          porównywaliśmy ich automatycznie i nie wysyłaliśmy do Amazon Web Services. Powiadomimy
+          Cię mailem. Tę stronę możesz zamknąć.
         </p>
+      ) : (
+        <>
+          {finalResult === "match" && (
+            <p className="text-base text-primary">
+              Zdjęcia pasują do siebie — automatyczne porównanie wypadło dobrze.
+            </p>
+          )}
+          <p className="text-base text-muted-foreground">
+            Zanim potwierdzimy, sprawdzi je jeszcze człowiek z zespołu GoMambo — zwykle w ciągu
+            24 godzin. Powiadomimy Cię mailem. Tę stronę możesz zamknąć.
+          </p>
+        </>
       )}
-      <p className="text-base text-muted-foreground">
-        Zanim potwierdzimy, sprawdzi je jeszcze człowiek z zespołu GoMambo — zwykle w ciągu 24
-        godzin. Powiadomimy Cię mailem. Tę stronę możesz zamknąć.
-      </p>
       <ContinueLink />
     </div>
   );

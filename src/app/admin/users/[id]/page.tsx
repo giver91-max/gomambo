@@ -13,6 +13,7 @@ import { formatDatePl, formatDateTimePl } from "@/lib/calendar";
 import { formatPriceZl } from "@/lib/money-format";
 import { setOwnerCommission, startConversationWithUser } from "../actions";
 import { DeleteUserButton } from "./delete-user-button";
+import { WithdrawBiometricButton } from "./withdraw-biometric-button";
 import type { CarStatus } from "@/types/database";
 
 const carStatusLabel: Record<CarStatus, string> = {
@@ -61,7 +62,7 @@ export default async function AdminUserDetailPage({
       .order("created_at", { ascending: false }),
     supabase
       .from("identity_verifications")
-      .select("status, rejection_reason")
+      .select("status, rejection_reason, biometric_consent_at, biometric_consent_withdrawn_at")
       .eq("user_id", params.id)
       .maybeSingle(),
   ]);
@@ -267,7 +268,9 @@ export default async function AdminUserDetailPage({
                   ? "Oczekuje"
                   : verification.status === "approved"
                     ? "Zweryfikowano"
-                    : "Odrzucono"}
+                    : verification.status === "withdrawn"
+                      ? "Zgoda wycofana"
+                      : "Odrzucono"}
               </Badge>
               <Link
                 href={`/admin/verifications?status=${verification.status}`}
@@ -275,6 +278,11 @@ export default async function AdminUserDetailPage({
               >
                 Zobacz w panelu weryfikacji →
               </Link>
+              {verification.biometric_consent_at &&
+                !verification.biometric_consent_withdrawn_at &&
+                verification.status !== "withdrawn" && (
+                  <WithdrawBiometricButton userId={params.id} />
+                )}
             </>
           )}
         </CardContent>

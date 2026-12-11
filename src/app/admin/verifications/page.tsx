@@ -15,6 +15,7 @@ const TABS: { value: IdentityVerificationStatus; label: string }[] = [
   { value: "pending", label: "Oczekujące" },
   { value: "approved", label: "Zweryfikowane" },
   { value: "rejected", label: "Odrzucone" },
+  { value: "withdrawn", label: "Wycofane zgody" },
 ];
 
 // The queue opens on what still needs a decision, oldest first — the person
@@ -33,7 +34,7 @@ export default async function AdminVerificationsPage({
   const { data: rawVerifications } = await supabase
     .from("identity_verifications")
     .select(
-      "id, document_path, document_back_path, selfie_path, status, rejection_reason, verification_method, face_match_result, face_match_score, auto_review, created_at, user:profiles!identity_verifications_user_id_fkey(full_name)"
+      "id, document_path, document_back_path, selfie_path, status, rejection_reason, verification_method, face_match_result, face_match_score, auto_review, created_at, biometric_consent_at, biometric_consent_withdrawn_at, selfie_purged_at, decided_at, user:profiles!identity_verifications_user_id_fkey(full_name)"
     )
     .eq("status", status)
     .order("created_at", { ascending: status === "pending" });
@@ -50,6 +51,10 @@ export default async function AdminVerificationsPage({
     face_match_score: number | null;
     auto_review: AutoReview | null;
     created_at: string;
+    biometric_consent_at: string | null;
+    biometric_consent_withdrawn_at: string | null;
+    selfie_purged_at: string | null;
+    decided_at: string | null;
     user: { full_name: string } | null;
   }[];
 

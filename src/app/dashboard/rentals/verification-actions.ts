@@ -13,6 +13,9 @@ import { raiseToGoMambo } from "@/lib/booking-verification";
 import { depositHoldsPickup } from "@/lib/deposit-service";
 import type { FaceMatchResult } from "@/types/database";
 import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
+import { recordConsentEvent } from "@/lib/biometric-consent";
+import { claimIdentityCheck } from "@/lib/identity-check-attempts";
+import { identityCheckMessage } from "@/lib/identity-check-limits";
 import { rekognitionImageProblem, sniffImageFormat } from "@/lib/verification-image";
 
 function carLabelOf(car: { brand: string; model: string; year: number } | null): string {
@@ -30,6 +33,11 @@ function carLabelOf(car: { brand: string; model: string; year: number } | null):
  * checked its prefix — which let a renter pass the path of their own identity
  * document, so Rekognition compared the document with itself and returned a
  * guaranteed match. The whole check was defeatable in one argument.
+ *
+ * Two separate choices on the form: that the host will see the photos
+ * (required — it is how the check works) and the automatic comparison
+ * (voluntary biometric consent). Without the latter nothing is sent to AWS
+ * and the host compares the photos alone.
  */
 export async function submitBookingVerificationSelfie(
   bookingId: string,
@@ -58,13 +66,11 @@ export async function submitBookingVerificationSelfie(
   if (imageProblem) {
     return { error: "Nie możemy odczytać zdjęcia. Odśwież stronę i zrób selfie ponownie." };
   }
-  const consented = formData.get("biometricConsent") === "on";
-  if (!consented) {
-    return {
-      error:
-        "Zaznacz zgodę na porównanie wizerunku — bez niej nie możemy przeprowadzić tego sprawdzenia.",
-    };
+  const shareAck = formData.get("shareAck") === "on";
+  if (!shareAck) {
+    return { error: "Zaznacz, że rozumiesz, komu pokażemy selfie i zdjęcia prawa jazdy." };
   }
+  const consented = formData.get("biometricConsent") === "on";
 
   const { data: booking } = await supabase
     .from("bookings")
@@ -107,7 +113,7 @@ export async function submitBookingVerificationSelfie(
   // own ID and match against it.
   const { data: identity } = await admin
     .from("identity_verifications")
-    .select("id, document_path, biometric_consent_at, biometric_consent_version")
+    .select("id, document_path")
     .eq("user_id", user.id)
     .eq("status", "approved")
     .maybeSingle();
@@ -117,6 +123,32 @@ export async function submitBookingVerificationSelfie(
       error:
         "Twoja weryfikacja tożsamości nie jest w tej chwili zatwierdzona — dokończ ją w profilu, zanim potwierdzisz odbiór.",
     };
+  }
+
+  // The automatic comparison — AWS Rekognition — only with the consent
+  // given on this form. It works on the bytes in memory, so it runs before
+  // the upload and a refusal by the limit leaves nothing in storage.
+  let matchResult: FaceMatchResult = consented ? "error" : "not_run";
+  let matchScore: number | null = null;
+  if (consented) {
+    // A paid request follows. Counted before it (SEC-9), and only here.
+    const claim = await claimIdentityCheck(admin, { userId: user.id, kind: "booking_selfie" });
+    if (!claim.ok) return { error: identityCheckMessage("booking_selfie", claim.reason) };
+    await recordConsentEvent(admin, {
+      userId: user.id,
+      action: "granted",
+      context: "booking_pickup",
+      bookingId,
+    });
+    const { data: docBlob } = await admin.storage
+      .from("id-documents")
+      .download(identity.document_path);
+    if (docBlob) {
+      const docBuffer = Buffer.from(await docBlob.arrayBuffer());
+      const outcome = await compareFaces(selfieBuffer, docBuffer);
+      matchResult = outcome.result;
+      matchScore = outcome.score;
+    }
   }
 
   const selfiePath = `${user.id}/${crypto.randomUUID()}-booking-selfie.jpg`;
@@ -130,18 +162,6 @@ export async function submitBookingVerificationSelfie(
     return { error: "Nie udało się zapisać zdjęcia. Spróbuj ponownie za chwilę." };
   }
 
-  let matchResult: FaceMatchResult = "error";
-  let matchScore: number | null = null;
-  const { data: docBlob } = await admin.storage
-    .from("id-documents")
-    .download(identity.document_path);
-  if (docBlob) {
-    const docBuffer = Buffer.from(await docBlob.arrayBuffer());
-    const outcome = await compareFaces(selfieBuffer, docBuffer);
-    matchResult = outcome.result;
-    matchScore = outcome.score;
-  }
-
   const carLabel = carLabelOf(
     booking.cars as unknown as { brand: string; model: string; year: number } | null
   );
@@ -152,6 +172,7 @@ export async function submitBookingVerificationSelfie(
   // it is the same one seen from above.
   const nextStatus = "pending_owner";
 
+  const nowIso = new Date().toISOString();
   const { data: updated, error } = await admin
     .from("booking_verifications")
     .update({
@@ -159,7 +180,11 @@ export async function submitBookingVerificationSelfie(
       selfie_path: selfiePath,
       face_match_result: matchResult,
       face_match_score: matchScore,
-      submitted_at: new Date().toISOString(),
+      submitted_at: nowIso,
+      // The consent belongs to this selfie; a resubmission replaces it.
+      biometric_consent_at: consented ? nowIso : null,
+      biometric_consent_version: consented ? BIOMETRIC_CONSENT_VERSION : null,
+      selfie_purged_at: null,
     })
     .eq("booking_id", bookingId)
     .eq("status", "pending_renter")
@@ -182,33 +207,17 @@ export async function submitBookingVerificationSelfie(
     await admin.storage.from("id-documents").remove([verification.selfie_path]);
   }
 
-  // This selfie is compared with the licence too, and the checkbox carries
-  // the full biometric consent (BIOMETRIC_CONSENT_TEXT). Record it whenever
-  // the wording on file is older than the one just accepted.
-  if (identity.biometric_consent_version !== BIOMETRIC_CONSENT_VERSION) {
-    const { error: consentError } = await admin
-      .from("identity_verifications")
-      .update({
-        biometric_consent_at: new Date().toISOString(),
-        biometric_consent_version: BIOMETRIC_CONSENT_VERSION,
-      })
-      .eq("id", identity.id);
-    if (consentError) {
-      console.error("[booking-verification] consent not recorded", {
-        verificationId: identity.id,
-        message: consentError.message,
-      });
-    }
-  }
-
+  // The consent for this selfie is recorded on its own row (above) and in
+  // consent_events; the identity verification keeps the consent given for
+  // its own photos.
   {
     await notifyUser({
       userId: booking.owner_id,
       type: "booking_verification_pending_owner",
       subject: `Potwierdź najemcę przed wydaniem: ${carLabel}`,
-      body: `Najemca ${carLabel} przesłał świeże selfie i przeszedł automatyczne sprawdzenie. Potwierdź, żeby wysłać mu dane do odbioru.`,
+      body: `Selfie najemcy ${carLabel} czeka na Twoje potwierdzenie przed odbiorem. Potwierdź, żeby najemca dostał dane do odbioru.`,
       emailHtml: `
-        <p>Najemca Twojego auta potwierdził tożsamość przed odbiorem.</p>
+        <p>Selfie najemcy przed odbiorem Twojego auta czeka na Twoje potwierdzenie.</p>
         <ul>
           <li><strong>Auto:</strong> ${escapeHtml(carLabel)}</li>
           <li><strong>Odbiór:</strong> ${booking.start_date}</li>
@@ -217,7 +226,9 @@ export async function submitBookingVerificationSelfie(
               ? `zgodne z dokumentem${matchScore !== null ? ` (${matchScore.toFixed(0)}%)` : ""}`
               : matchResult === "no_match"
                 ? `niska zgodność${matchScore !== null ? ` (${matchScore.toFixed(0)}%)` : ""} — obejrzyj zdjęcie uważnie`
-                : "brak wyniku — oceń samodzielnie"
+                : matchResult === "not_run"
+                  ? "nie porównywano (brak zgody najemcy) — porównaj selfie z prawem jazdy samodzielnie"
+                  : "brak wyniku — oceń samodzielnie"
           }</li>
         </ul>
         <p>Potwierdź w panelu, żeby najemca dostał numer rejestracyjny i kontakt do Ciebie.</p>

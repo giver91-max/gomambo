@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { formatDateTimePl } from "@/lib/calendar";
+import { SELFIE_RETENTION_DAYS } from "@/lib/terms";
 import { approveVerification, rejectVerification } from "./actions";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -14,6 +15,13 @@ import type {
   VerificationMethod,
 } from "@/types/database";
 
+const STATUS_LABEL: Record<IdentityVerificationStatus, string> = {
+  pending: "Oczekuje",
+  approved: "Zweryfikowano",
+  rejected: "Odrzucono",
+  withdrawn: "Zgoda wycofana",
+};
+
 type Props = {
   verification: {
     id: string;
@@ -24,6 +32,10 @@ type Props = {
     face_match_score: number | null;
     auto_review: AutoReview | null;
     created_at: string;
+    /** Null: sent without the biometric consent — nothing was compared. */
+    biometric_consent_at: string | null;
+    biometric_consent_withdrawn_at: string | null;
+    selfie_purged_at: string | null;
   };
   userName: string;
   documentUrl: string | null;
@@ -47,11 +59,15 @@ function faceMatchContext(
   result: FaceMatchResult,
   score: number | null,
   status: IdentityVerificationStatus,
-  reasonsOnCard: boolean
+  reasonsOnCard: boolean,
+  consented: boolean
 ): string | null {
   const pct = score !== null ? `${score.toFixed(1)}%` : "brak wyniku";
 
   if (status === "approved") {
+    if (result === "not_run" && !consented) {
+      return "Zatwierdzone ręcznie — bez automatycznego porównania (brak zgody biometrycznej).";
+    }
     return result === "match"
       ? `Automatyczne dopasowanie: ${pct} — przeszło wszystkie automatyczne bramki.`
       : `Zatwierdzone ręcznie. Automat: ${pct}.`;
@@ -87,6 +103,13 @@ export function VerificationReviewCard({
   const [error, setError] = useState<string | null>(null);
 
   const trimmedReason = reason.trim();
+  const matchContext = faceMatchContext(
+    verification.face_match_result,
+    verification.face_match_score,
+    verification.status,
+    !!verification.auto_review,
+    !!verification.biometric_consent_at
+  );
 
   // Both decisions mail the person and neither can be undone from the panel,
   // so a stray tap while scrolling on a phone must not be enough.
@@ -145,29 +168,17 @@ export function VerificationReviewCard({
                 : "secondary"
           }
         >
-          {verification.status === "pending"
-            ? "Oczekuje"
-            : verification.status === "approved"
-              ? "Zweryfikowano"
-              : "Odrzucono"}
+          {STATUS_LABEL[verification.status]}
         </Badge>
       </CardHeader>
       <CardContent className="space-y-3">
-        {faceMatchContext(
-          verification.face_match_result,
-          verification.face_match_score,
-          verification.status,
-          !!verification.auto_review
-        ) && (
-          <p className="text-sm text-muted-foreground">
-            {faceMatchContext(
-              verification.face_match_result,
-              verification.face_match_score,
-              verification.status,
-              !!verification.auto_review
-            )}
+        {verification.status === "pending" && !verification.biometric_consent_at && (
+          <p className="text-sm font-medium">
+            Bez zgody na automatyczne porównanie twarzy — zdjęć nie wysłano do AWS. Porównaj selfie
+            ze zdjęciem w prawie jazdy samodzielnie i sprawdź datę ważności (pole 4b).
           </p>
         )}
+        {matchContext && <p className="text-sm text-muted-foreground">{matchContext}</p>}
         <AutoReviewDetails
           review={verification.auto_review}
           status={verification.status}
@@ -204,7 +215,11 @@ export function VerificationReviewCard({
             />
           ) : (
             <p className="text-sm text-muted-foreground">
-              Brak selfie — użytkownik nie mógł go zrobić (np. brak dostępu do kamery).
+              {verification.biometric_consent_withdrawn_at
+                ? `Selfie usunięte ${formatDateTimePl(verification.biometric_consent_withdrawn_at)} — użytkownik wycofał zgodę biometryczną.`
+                : verification.selfie_purged_at
+                  ? `Selfie usunięte ${formatDateTimePl(verification.selfie_purged_at)} — minęło ${SELFIE_RETENTION_DAYS} dni od decyzji.`
+                  : "Brak selfie — użytkownik nie mógł go zrobić (np. brak dostępu do kamery)."}
             </p>
           )}
         </div>

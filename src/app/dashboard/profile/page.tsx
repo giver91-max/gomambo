@@ -12,10 +12,12 @@ import { NotificationForm } from "./notification-form";
 import { ReferralLink } from "@/components/referral-link";
 import { StripeConnectManager } from "@/components/stripe-connect-manager";
 import { DeleteAccountButton } from "./delete-account-button";
+import { BiometricConsentWithdrawButton } from "./biometric-consent-button";
 import { ScrollToVerification } from "./scroll-to-verification";
 import { isConnectAccountOnboarded, stripeMode } from "@/lib/stripe";
 import { SITE_URL } from "@/lib/site";
 import { isSmsConfigured } from "@/lib/sms";
+import { formatDatePl, todayInPoland } from "@/lib/calendar";
 
 export default async function ProfilePage() {
   const supabase = await createClient();
@@ -63,9 +65,41 @@ export default async function ProfilePage() {
 
   const { data: verification } = await supabase
     .from("identity_verifications")
-    .select("status, rejection_reason, document_path, document_back_path, selfie_path, updated_at")
+    .select(
+      "status, rejection_reason, document_path, document_back_path, selfie_path, updated_at, biometric_consent_at, biometric_consent_withdrawn_at"
+    )
     .eq("user_id", user.id)
     .maybeSingle();
+
+  // What withdrawing the biometric consent would touch: an automatic
+  // comparison of a pre-pickup selfie, published private cars (paused by the
+  // database), and confirmed trips that need the verification again.
+  const [{ data: bookingBiometric }, { count: listedCars }, { count: upcomingRentals }] =
+    await Promise.all([
+      supabase
+        .from("booking_verifications")
+        .select("booking_id, bookings!inner(renter_id)")
+        .eq("bookings.renter_id", user.id)
+        .in("face_match_result", ["match", "no_match"])
+        .limit(1),
+      supabase
+        .from("cars")
+        .select("id", { count: "exact", head: true })
+        .eq("owner_id", user.id)
+        .is("partner_id", null)
+        .eq("status", "approved"),
+      supabase
+        .from("bookings")
+        .select("id", { count: "exact", head: true })
+        .eq("renter_id", user.id)
+        .eq("status", "accepted")
+        .gte("end_date", todayInPoland()),
+    ]);
+  const canWithdrawBiometric =
+    (!!verification?.biometric_consent_at &&
+      !verification.biometric_consent_withdrawn_at &&
+      verification.status !== "withdrawn") ||
+    (bookingBiometric?.length ?? 0) > 0;
 
   const signOwn = async (path: string | null | undefined) => {
     if (!path) return null;
@@ -183,7 +217,28 @@ export default async function ProfilePage() {
             initialDocumentBackUrl={documentBackUrl}
             initialSelfieUrl={selfieUrl}
             verificationUpdatedAt={verification?.updated_at ?? null}
+            consentWithdrawnLabel={
+              verification?.biometric_consent_withdrawn_at
+                ? formatDatePl(verification.biometric_consent_withdrawn_at)
+                : null
+            }
           />
+          {canWithdrawBiometric && (
+            <div className="mt-4 space-y-2 border-t pt-4 text-sm">
+              <p className="text-muted-foreground">
+                Zgoda na automatyczne porównanie twarzy
+                {verification?.biometric_consent_at
+                  ? ` — udzielona ${formatDatePl(verification.biometric_consent_at)}`
+                  : ""}
+                . Możesz ją wycofać w każdej chwili — usuniemy selfie i wyniki porównań.
+              </p>
+              <BiometricConsentWithdrawButton
+                identityStatus={verification?.status ?? null}
+                hasListedCars={(listedCars ?? 0) > 0}
+                hasUpcomingRentals={(upcomingRentals ?? 0) > 0}
+              />
+            </div>
+          )}
         </CardContent>
       </Card>
 

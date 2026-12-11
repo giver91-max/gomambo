@@ -5,6 +5,7 @@ import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 import styles from "./landing-page.module.css";
 import { OPERATOR_ADDRESS, OPERATOR_NAME } from "@/lib/site";
+import { CookieSettingsLink } from "@/components/cookie-settings-link";
 
 /**
  * The landing page is served as STATIC HTML from Vercel's CDN, so it answers
@@ -320,6 +321,18 @@ export function LandingPage() {
           <Link href="/polityka-prywatnosci" style={{ color: "var(--gray)", textDecoration: "none" }}>
             Polityka prywatności
           </Link>{" "}
+          ·{" "}
+          <CookieSettingsLink
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              cursor: "pointer",
+              font: "inherit",
+              color: "var(--gray)",
+              textDecoration: "none",
+            }}
+          />{" "}
           ·{" "}
           <a href="mailto:kontakt@gomambo.pl" style={{ color: "var(--gray)", textDecoration: "none" }}>
             Kontakt

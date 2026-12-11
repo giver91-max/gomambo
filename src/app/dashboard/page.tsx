@@ -176,9 +176,11 @@ export default async function DashboardPage() {
               ? "Prawo jazdy i selfie zweryfikowane."
               : verification.status === "pending"
                 ? "Sprawdzamy zdjęcia — damy znać mailem."
-                : verification.status === "rejected"
-                  ? "Weryfikacja wymaga poprawek — wyślij zdjęcia jeszcze raz."
-                  : "Prawo jazdy (obie strony) i selfie — kilka minut. Prowadzisz wypożyczalnię? Zamiast tego załóż konto firmy — link „Prowadzisz wypożyczalnię?” powyżej.",
+                : verification.status === "withdrawn"
+                  ? "Zgoda biometryczna wycofana — wyślij zdjęcia jeszcze raz (można bez porównania twarzy)."
+                  : verification.status === "rejected"
+                    ? "Weryfikacja wymaga poprawek — wyślij zdjęcia jeszcze raz."
+                    : "Prawo jazdy (obie strony) i selfie — kilka minut. Prowadzisz wypożyczalnię? Zamiast tego załóż konto firmy — link „Prowadzisz wypożyczalnię?” powyżej.",
           href: VERIFICATION_PATH,
           cta: "Zweryfikuj się",
         },

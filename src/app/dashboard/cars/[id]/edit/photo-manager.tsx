@@ -12,6 +12,7 @@ import {
   resizeImageForUpload,
   unreadablePhotoMessage,
 } from "@/lib/image-resize";
+import { uploadRefusalMessage } from "@/lib/storage-errors";
 
 const MAX_IMAGES = 8;
 const CONNECTION_FAILED =
@@ -102,7 +103,10 @@ export function PhotoManager({
 
           if (uploadError) {
             console.error("photo manager: upload failed", uploadError);
-            setError("Nie udało się wgrać zdjęcia — sprawdź połączenie z internetem i spróbuj ponownie.");
+            setError(
+              uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 5, accepts: "photo" }) ??
+                "Nie udało się wgrać zdjęcia — sprawdź połączenie z internetem i spróbuj ponownie."
+            );
             return;
           }
 

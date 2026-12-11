@@ -6,8 +6,11 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkDocumentLegibility, detectFace } from "@/lib/face-match";
-import { assessIdentity, buildAutoReview } from "@/lib/identity-gates";
+import { assessIdentity, buildAutoReview, type IdentityAssessment } from "@/lib/identity-gates";
 import { alertAdminsAboutVerification } from "@/lib/identity-alerts";
+import { recordConsentEvent } from "@/lib/biometric-consent";
+import { claimIdentityCheck } from "@/lib/identity-check-attempts";
+import { identityCheckMessage } from "@/lib/identity-check-limits";
 import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
 import { rekognitionImageProblem } from "@/lib/verification-image";
 import { retireUnfinishedHandoffs } from "@/lib/verification-handoff";
@@ -52,9 +55,14 @@ const UNREADABLE_PHOTO = (slot: Slot) =>
  *   - every check (face present, one face on the selfie, legibility, the
  *     comparison, the licence read) runs here on the bytes actually stored,
  *     never on anything the client asserts about them.
+ *
+ * The biometric consent is voluntary (since 2026-12-11). Without it none of
+ * those automatic checks runs — nothing is sent to AWS — and a human from
+ * GoMambo decides on the photos alone.
  */
 export async function submitIdentityVerification(
   paths: { front: string; back: string; selfie: string },
+  /** Only a real `true` counts as consent. */
   biometricConsent: boolean,
   // An approved account replacing its documents — something the profile
   // only sends after asking. See the check below.
@@ -66,14 +74,7 @@ export async function submitIdentityVerification(
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  // The comparison is biometric processing, so it does not happen without a
-  // consent the user actually gave.
-  if (!biometricConsent) {
-    return {
-      error:
-        "Zaznacz zgodę na porównanie wizerunku — bez niej nie możemy przeprowadzić weryfikacji.",
-    };
-  }
+  const withConsent = biometricConsent === true;
 
   const prefix = `${user.id}/`;
   for (const slot of SLOTS) {
@@ -155,57 +156,76 @@ export async function submitIdentityVerification(
     );
   }
 
-  // Catch an unusable photo now, with the person still at the keyboard,
-  // rather than at the end.
-  const frontFace = await detectFace(buffers.front, "document");
-  if (!frontFace.ok) {
-    return refuse(
-      frontFace.reason === "unreadable_image"
-        ? UNREADABLE_PHOTO("front")
-        : "Nie widać zdjęcia w dokumencie. Upewnij się, że fotografujesz przód prawa jazdy i że zdjęcie jest ostre."
-    );
-  }
-  const selfieFace = await detectFace(buffers.selfie, "selfie");
-  if (!selfieFace.ok) {
-    return refuse(
-      selfieFace.reason === "multiple_faces"
-        ? "Na selfie widać więcej niż jedną osobę. Zrób zdjęcie ponownie — w kadrze powinna być tylko Twoja twarz."
-        : selfieFace.reason === "unreadable_image"
-          ? UNREADABLE_PHOTO("selfie")
-          : "Nie wykryto wyraźnej twarzy na selfie. Sprawdź oświetlenie i ostrość i spróbuj ponownie."
-    );
-  }
-  for (const slot of ["front", "back"] as const) {
-    const legible = await checkDocumentLegibility(buffers[slot]);
-    if (!legible.ok) {
+  // Everything automatic below is AWS Rekognition, and it runs only with the
+  // biometric consent given for THIS submission (art. 9(2)(a) GDPR). The
+  // consent is voluntary (recital 42): without it nothing is sent to AWS —
+  // not even the face and legibility checks — and a human decides.
+  let assessment: IdentityAssessment | null = null;
+  if (withConsent) {
+    // Up to 7 paid requests follow. Counted before the first one (SEC-9),
+    // and only here: the manual route never touches the counter.
+    const claim = await claimIdentityCheck(admin, { userId: user.id, kind: "desktop_submit" });
+    if (!claim.ok) return refuse(identityCheckMessage("desktop_submit", claim.reason));
+    await recordConsentEvent(admin, { userId: user.id, action: "granted", context: "identity_desktop" });
+
+    // Catch an unusable photo now, with the person still at the keyboard,
+    // rather than at the end.
+    const frontFace = await detectFace(buffers.front, "document");
+    if (!frontFace.ok) {
       return refuse(
-        legible.reason === "unreadable_image"
-          ? UNREADABLE_PHOTO(slot)
-          : `Zdjęcie „${SLOT_LABEL[slot]}” jest nieczytelne. Sprawdź oświetlenie i ostrość, upewnij się, że cały dokument jest w kadrze, i spróbuj ponownie.`
+        frontFace.reason === "unreadable_image"
+          ? UNREADABLE_PHOTO("front")
+          : "Nie widać zdjęcia w dokumencie. Upewnij się, że fotografujesz przód prawa jazdy i że zdjęcie jest ostre."
       );
     }
-  }
+    const selfieFace = await detectFace(buffers.selfie, "selfie");
+    if (!selfieFace.ok) {
+      return refuse(
+        selfieFace.reason === "multiple_faces"
+          ? "Na selfie widać więcej niż jedną osobę. Zrób zdjęcie ponownie — w kadrze powinna być tylko Twoja twarz."
+          : selfieFace.reason === "unreadable_image"
+            ? UNREADABLE_PHOTO("selfie")
+            : "Nie wykryto wyraźnej twarzy na selfie. Sprawdź oświetlenie i ostrość i spróbuj ponownie."
+      );
+    }
+    for (const slot of ["front", "back"] as const) {
+      const legible = await checkDocumentLegibility(buffers[slot]);
+      if (!legible.ok) {
+        return refuse(
+          legible.reason === "unreadable_image"
+            ? UNREADABLE_PHOTO(slot)
+            : `Zdjęcie „${SLOT_LABEL[slot]}” jest nieczytelne. Sprawdź oświetlenie i ostrość, upewnij się, że cały dokument jest w kadrze, i spróbuj ponownie.`
+        );
+      }
+    }
 
-  const assessment = await assessIdentity(buffers.selfie, buffers.front);
+    assessment = await assessIdentity(buffers.selfie, buffers.front);
+  }
 
   // A human's rejection outranks every automatic gate. Resubmitting after one
   // is supported on purpose — the rejection e-mail asks for it — but the gates
   // cannot see WHY someone was rejected, so the same human looks again.
   const previouslyRejected = existing?.status === "rejected";
-  const autoApproved = assessment.passes && !previouslyRejected;
+  const autoApproved = !!assessment?.passes && !previouslyRejected;
+  const nowIso = new Date().toISOString();
 
+  // decided_at is stamped by the database (0054), never written here.
   const row = {
     document_path: paths.front,
     document_back_path: paths.back,
     selfie_path: paths.selfie,
-    face_match_score: assessment.match.score,
-    face_match_result: assessment.match.result,
+    face_match_score: assessment?.match.score ?? null,
+    face_match_result: assessment?.match.result ?? ("not_run" as const),
     verification_method: "manual" as const,
-    biometric_consent_at: new Date().toISOString(),
-    biometric_consent_version: BIOMETRIC_CONSENT_VERSION,
+    // The consent belongs to these photos: a submission without it clears
+    // the one given for earlier photos.
+    biometric_consent_at: withConsent ? nowIso : null,
+    biometric_consent_version: withConsent ? BIOMETRIC_CONSENT_VERSION : null,
+    biometric_consent_withdrawn_at: null,
+    selfie_purged_at: null,
     status: autoApproved ? ("approved" as const) : ("pending" as const),
     rejection_reason: null,
-    auto_review: buildAutoReview(assessment, previouslyRejected),
+    auto_review: assessment ? buildAutoReview(assessment, previouslyRejected) : null,
   };
 
   let verificationId: string;

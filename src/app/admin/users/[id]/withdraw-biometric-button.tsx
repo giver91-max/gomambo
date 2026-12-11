@@ -1,0 +1,67 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import { toast } from "sonner";
+import { withdrawBiometricConsentAsAdmin } from "../actions";
+import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+
+/** For a withdrawal the person asked for by e-mail (kontakt@gomambo.pl). */
+export function WithdrawBiometricButton({ userId }: { userId: string }) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  function handleConfirm() {
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await withdrawBiometricConsentAsAdmin(userId);
+        if (result.error) {
+          setError(result.error);
+          return;
+        }
+        setOpen(false);
+        toast.success("Zgoda wycofana — selfie i wyniki porównań usunięte, użytkownik dostał e-mail.");
+      } catch (err) {
+        console.error("[biometric-consent] admin withdrawal failed", err);
+        setError("Nie udało się połączyć z GoMambo — spróbuj ponownie.");
+      }
+    });
+  }
+
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialogTrigger render={<Button type="button" variant="outline" size="sm" />}>
+        Wycofaj zgodę biometryczną (na prośbę użytkownika)
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Wycofać zgodę biometryczną tej osoby?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Selfie i wyniki porównań zostaną usunięte, weryfikacja przejdzie w stan „do
+            powtórzenia”, a prywatne auta zostaną wstrzymane. Użytkownik dostanie e-mail z
+            potwierdzeniem.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <AlertDialogFooter>
+          <AlertDialogCancel>Anuluj</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={handleConfirm} disabled={isPending}>
+            {isPending ? "Wycofywanie…" : "Wycofaj zgodę"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}

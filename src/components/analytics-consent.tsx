@@ -4,7 +4,7 @@ import Script from "next/script";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { CONSENT_COOKIE, type Consent } from "@/lib/consent";
+import { CONSENT_COOKIE, OPEN_COOKIE_SETTINGS_EVENT, type Consent } from "@/lib/consent";
 
 const GA_MEASUREMENT_ID = process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID;
 
@@ -18,6 +18,28 @@ const PRIVATE_PATH_PREFIXES = ["/auth/", "/verify-handoff/"];
 
 function isPrivatePath(pathname: string | null): boolean {
   return PRIVATE_PATH_PREFIXES.some((prefix) => pathname?.startsWith(prefix));
+}
+
+/**
+ * Google Analytics' own cookies (_ga, _ga_<id>, _gid), removed when the
+ * consent is refused or withdrawn. GA sets them on the top domain
+ * (.gomambo.pl), so every plausible domain is tried: the bare host, the host
+ * as a domain, and the domain without "www.".
+ */
+function clearAnalyticsCookies() {
+  const names = document.cookie
+    .split("; ")
+    .map((part) => part.split("=")[0])
+    .filter((name) => name === "_ga" || name.startsWith("_ga_") || name === "_gid");
+  if (names.length === 0) return;
+  const host = window.location.hostname;
+  const domains = Array.from(new Set([host, `.${host}`, `.${host.replace(/^www\./, "")}`]));
+  for (const name of names) {
+    document.cookie = `${name}=; Max-Age=0; path=/`;
+    for (const domain of domains) {
+      document.cookie = `${name}=; Max-Age=0; path=/; domain=${domain}`;
+    }
+  }
 }
 
 function readConsentCookie(): Consent {
@@ -54,15 +76,25 @@ export function AnalyticsConsent() {
     setConsent(readConsentCookie());
   }, []);
 
+  // "Ustawienia cookies" (footer, privacy policy): the banner comes back, so
+  // the choice can be changed. The stored cookie stays until a new choice.
+  useEffect(() => {
+    const open = () => setConsent(null);
+    window.addEventListener(OPEN_COOKIE_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, open);
+  }, []);
+
   // Those pages are only ever opened with a full page load (from an e-mail,
   // a QR code, a new tab), so not loading the script there covers them. GA
   // loaded earlier in the visit also reports in-app navigation, though, so a
   // move onto one of them later switches it off with Google's documented
-  // opt-out flag, and back on when leaving.
+  // opt-out flag, and back on when leaving. The same flag stops a GA already
+  // loaded in this visit the moment the consent is withdrawn.
   useEffect(() => {
     if (!GA_MEASUREMENT_ID) return;
-    (window as unknown as Record<string, unknown>)[`ga-disable-${GA_MEASUREMENT_ID}`] = privatePage;
-  }, [privatePage]);
+    (window as unknown as Record<string, unknown>)[`ga-disable-${GA_MEASUREMENT_ID}`] =
+      privatePage || consent !== "accepted";
+  }, [privatePage, consent]);
 
   // The banner is fixed to the bottom of the screen, so until a choice is made
   // it sat over the end of every page — the footer links (Regulamin, Polityka
@@ -81,6 +113,7 @@ export function AnalyticsConsent() {
 
   function choose(value: "accepted" | "rejected") {
     document.cookie = `${CONSENT_COOKIE}=${value}; path=/; max-age=31536000; SameSite=Lax`;
+    if (value === "rejected") clearAnalyticsCookies();
     setConsent(value);
   }
 
@@ -119,7 +152,7 @@ export function AnalyticsConsent() {
                 <a href="/polityka-prywatnosci" className="underline">
                   Polityce prywatności
                 </a>
-                .
+                . Zgodę możesz zmienić w każdej chwili linkiem „Ustawienia cookies” w stopce.
               </p>
               <div className="flex shrink-0 gap-2">
                 <Button variant="outline" size="sm" onClick={() => choose("rejected")}>

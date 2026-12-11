@@ -63,6 +63,9 @@ async function claimAlert(
  * automatic approval cannot tell a live person from a photograph of one (no
  * liveness detection yet), so a human glancing at each one is the remaining
  * safety net — it just isn't a to-do, so it stays out of the queue.
+ *
+ * `assessment` is null for a submission without the biometric consent: the
+ * automat checked nothing at all, and the alert says so.
  */
 export async function alertAdminsAboutVerification(
   admin: SupabaseClient<Database>,
@@ -80,13 +83,43 @@ export async function alertAdminsAboutVerification(
     fullName: string;
     email: string | null | undefined;
     route: "telefon" | "komputer";
-    assessment: IdentityAssessment;
+    assessment: IdentityAssessment | null;
     autoApproved: boolean;
     previouslyRejected: boolean;
     previousRejectionReason: string | null | undefined;
   }
 ): Promise<void> {
   if (!(await claimAlert(admin, verificationId))) return;
+
+  // A resubmission after a rejection is the case that must never pass
+  // quietly, so it leads both the queue entry and the e-mail.
+  const rejectedNote = previouslyRejected
+    ? `UWAGA: to konto było wcześniej ODRZUCONE${
+        previousRejectionReason ? ` (powód: ${previousRejectionReason})` : ""
+      }.`
+    : null;
+
+  if (!assessment) {
+    await notifyAdmins(admin, {
+      queue: {
+        type: "new_identity_verification",
+        body: `${rejectedNote ? `${rejectedNote} ` : ""}Nowe zgłoszenie weryfikacji tożsamości (${route}) BEZ zgody na porównanie twarzy: ${fullName}. Automat nic nie sprawdzał — porównaj zdjęcia i datę ważności (pole 4b) samodzielnie.`,
+      },
+      link: "/admin/verifications",
+      email: {
+        subject: `${previouslyRejected ? "⚠ Ponowne zgłoszenie po odrzuceniu" : "Ręczna weryfikacja do sprawdzenia"}: ${fullName}`,
+        intro: `${rejectedNote ? `${rejectedNote} ` : ""}Ta osoba nie zgodziła się na automatyczne porównanie twarzy, więc automat nic nie sprawdzał — ani twarzy, ani ostrości selfie, ani daty ważności prawa jazdy. Decyzja jest w całości Twoja.`,
+        rows: [
+          ["Osoba", fullName],
+          ["E-mail", email],
+          ["Wysłane z", route],
+          ["Porównanie twarzy", "nie wykonano — brak zgody"],
+        ],
+        cta: "Sprawdź i zdecyduj",
+      },
+    });
+    return;
+  }
 
   const score =
     assessment.match.score !== null ? `${assessment.match.score.toFixed(1)}%` : "brak wyniku";
@@ -112,14 +145,6 @@ export async function alertAdminsAboutVerification(
   }
 
   const reasons = assessmentReasons(assessment);
-
-  // A resubmission after a rejection is the case that must never pass
-  // quietly, so it leads both the queue entry and the e-mail.
-  const rejectedNote = previouslyRejected
-    ? `UWAGA: to konto było wcześniej ODRZUCONE${
-        previousRejectionReason ? ` (powód: ${previousRejectionReason})` : ""
-      }.`
-    : null;
 
   await notifyAdmins(admin, {
     queue: {

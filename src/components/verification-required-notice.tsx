@@ -29,6 +29,19 @@ export function VerificationRequiredNotice({
     );
   }
 
+  if (status === "withdrawn") {
+    return (
+      <div className="space-y-2 rounded-lg border p-4 text-sm">
+        <p>
+          Po wycofaniu zgody biometrycznej trzeba ponownie zweryfikować tożsamość. Możesz to
+          zrobić bez porównania twarzy — zdjęcia sprawdzi wtedy człowiek z zespołu GoMambo, zwykle
+          w ciągu 24 godzin.
+        </p>
+        <Button render={<Link href={VERIFICATION_PATH} />}>Zweryfikuj ponownie →</Button>
+      </div>
+    );
+  }
+
   if (status === "rejected") {
     return (
       <div className="space-y-2 rounded-lg border p-4 text-sm">

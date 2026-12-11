@@ -147,6 +147,11 @@ export function BookingVerificationOwner({
             z dokumentem. Może to być kwestia światła albo kąta, ale obejrzyj zdjęcie uważnie. Jeśli
             masz wątpliwości — zgłoś do nas zamiast potwierdzać.
           </>
+        ) : faceMatchResult === "not_run" ? (
+          <>
+            Automatyczne porównanie nie zostało wykonane (brak zgody najemcy na porównanie twarzy).
+            Porównaj selfie ze zdjęciem w prawie jazdy samodzielnie.
+          </>
         ) : (
           <>Automatycznego porównania nie udało się wykonać — oceń samodzielnie.</>
         )}

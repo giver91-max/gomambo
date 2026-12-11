@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { OPERATOR_ADDRESS, OPERATOR_NAME } from "@/lib/site";
+import { CookieSettingsLink } from "@/components/cookie-settings-link";
 
 export function SiteFooter() {
   return (
@@ -15,6 +16,7 @@ export function SiteFooter() {
           <Link href="/polityka-prywatnosci" className="hover:underline">
             Polityka prywatności
           </Link>
+          <CookieSettingsLink className="hover:underline" />
           <a href="mailto:kontakt@gomambo.pl" className="hover:underline">
             Kontakt
           </a>

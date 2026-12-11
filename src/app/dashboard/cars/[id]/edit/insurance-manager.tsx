@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { setCarInsuranceDocument } from "./actions";
 import { Button } from "@/components/ui/button";
 import { fileExtension, prepareDocumentFile } from "@/lib/image-resize";
+import { uploadRefusalMessage } from "@/lib/storage-errors";
 
 const MAX_INSURANCE_BYTES = 8 * 1024 * 1024;
 const CONNECTION_FAILED =
@@ -55,7 +56,10 @@ export function InsuranceManager({
 
         if (uploadError) {
           console.error("insurance manager: upload failed", uploadError);
-          setError("Nie udało się wgrać pliku — sprawdź połączenie z internetem i spróbuj ponownie.");
+          setError(
+            uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 8, accepts: "document" }) ??
+              "Nie udało się wgrać pliku — sprawdź połączenie z internetem i spróbuj ponownie."
+          );
           return;
         }
 

@@ -11,10 +11,48 @@ export const CURRENT_TERMS_LABEL = "12 listopada 2026";
 
 /**
  * The wording of the biometric consent shown before identity verification,
- * stored with each verification so it can be shown later what someone agreed
- * to. Bump it whenever BIOMETRIC_CONSENT_TEXT changes.
+ * stored with each verification (and in consent_events) so it can be shown
+ * later what someone agreed to. Bump it whenever BIOMETRIC_CONSENT_TEXT or
+ * BIOMETRIC_CONSENT_DETAILS change. The Regulamin version above is separate.
+ *
+ * Since 2026-12-11 the consent is voluntary: without it the photos are
+ * checked by a person and never sent to AWS (art. 9(2)(a) and recital 42
+ * GDPR — refusing must not cost the service).
  */
-export const BIOMETRIC_CONSENT_VERSION = "2026-11-12";
+export const BIOMETRIC_CONSENT_VERSION = "2026-12-11";
 
+/**
+ * How long a selfie is kept after the decision on it (identity verification:
+ * approved/rejected; pre-pickup selfie: the host's confirmation or the
+ * planned end of the rental). Used by the selfie-retention job and printed in
+ * the consent texts and the privacy policy — changing it means changing those
+ * texts too, and bumping BIOMETRIC_CONSENT_VERSION.
+ */
+export const SELFIE_RETENTION_DAYS = 30;
+
+/** The checkbox label. */
 export const BIOMETRIC_CONSENT_TEXT =
-  "Wyrażam wyraźną zgodę na przetwarzanie moich danych biometrycznych: GoMambo porówna moje selfie ze zdjęciem w prawie jazdy przy użyciu usługi Amazon Rekognition (serwery w Unii Europejskiej), żeby potwierdzić, że dokument należy do mnie. Wynik może automatycznie zatwierdzić moje konto albo skierować je do sprawdzenia przez zespół GoMambo. Zgodę mogę w każdej chwili wycofać, pisząc na kontakt@gomambo.pl — usuniemy wtedy zdjęcia, ale bez weryfikacji nie można dodawać ani wynajmować aut.";
+  "Wyrażam wyraźną zgodę na przetwarzanie moich danych biometrycznych: automatyczne porównanie mojego selfie ze zdjęciem w prawie jazdy w usłudze Amazon Rekognition (Amazon Web Services, serwery w Unii Europejskiej), żeby potwierdzić, że dokument należy do mnie.";
+
+/** Shown under the checkbox: who, why, the automatic decision, how long, withdrawal, voluntariness. */
+export const BIOMETRIC_CONSENT_DETAILS: readonly string[] = [
+  "Kto: administratorem danych jest operator GoMambo (dane w Polityce prywatności); porównanie wykonuje na jego zlecenie Amazon Web Services (usługa Amazon Rekognition) na serwerach w Unii Europejskiej.",
+  "Po co: żeby sprawdzić, czy osoba na selfie to ta sama osoba co na zdjęciu w prawie jazdy — to chroni właścicieli aut i najemców przed wynajmem na cudzy dokument.",
+  "Decyzja automatyczna: gdy twarze są zgodne w co najmniej 99%, w kadrze jest jedna osoba, dokument jest prawem jazdy, data ważności (pole 4b) nie minęła, a selfie jest ostre — konto zostaje zatwierdzone od razu. W każdym innym przypadku decyduje człowiek z zespołu GoMambo. Automat nigdy nie odrzuca weryfikacji. Masz prawo poprosić, żeby decyzję sprawdził człowiek, przedstawić swoje stanowisko i zakwestionować decyzję — napisz na kontakt@gomambo.pl.",
+  `Jak długo: selfie usuwamy ${SELFIE_RETENTION_DAYS} dni po decyzji w sprawie weryfikacji. Wynik porównania (procent zgodności) przechowujemy do kolejnej weryfikacji, wycofania zgody albo usunięcia konta.`,
+  "Wycofanie: zgodę możesz wycofać w każdej chwili przyciskiem „Wycofaj zgodę biometryczną” w profilu albo pisząc na kontakt@gomambo.pl. Usuniemy wtedy selfie i wynik porównania, a weryfikację trzeba będzie powtórzyć (można to zrobić bez porównania twarzy). Wycofanie nie wpływa na zgodność z prawem przetwarzania przed wycofaniem.",
+  "Zgoda jest dobrowolna. Bez niej zdjęcia sprawdzi ręcznie człowiek z zespołu GoMambo (zwykle w ciągu 24 godzin), a zdjęć nie wysyłamy do Amazon Web Services.",
+];
+
+/**
+ * Before pickup: what the host sees. Required — it is how the check works,
+ * not a consent to biometric processing.
+ */
+export const BOOKING_SHARE_ACK_TEXT =
+  "Rozumiem, że osoba wydająca mi auto zobaczy to selfie oraz zdjęcia mojego prawa jazdy, żeby potwierdzić, że to ja odbieram auto i że prawo jazdy jest ważne. Dostęp kończy się w chwili potwierdzenia.";
+
+/** Before pickup: the optional automatic comparison. */
+export const BOOKING_BIOMETRIC_CONSENT_TEXT =
+  "Wyrażam wyraźną zgodę na automatyczne porównanie tego selfie ze zdjęciem w moim prawie jazdy w usłudze Amazon Rekognition (Amazon Web Services, serwery w Unii Europejskiej). Wynik (procent zgodności) zobaczy osoba wydająca auto jako podpowiedź. Zgoda jest dobrowolna — bez niej osoba wydająca auto porówna zdjęcia sama.";
+
+export const BOOKING_SELFIE_RETENTION_NOTE = `Selfie usuwamy ${SELFIE_RETENTION_DAYS} dni po potwierdzeniu tożsamości przez osobę wydającą auto, a jeśli do potwierdzenia nie dojdzie — ${SELFIE_RETENTION_DAYS} dni po planowanym końcu wynajmu. Zgodę na porównanie możesz wycofać w profilu.`;

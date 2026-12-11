@@ -1,0 +1,266 @@
+import "server-only";
+import { revalidatePath } from "next/cache";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { ConsentEventContext, Database } from "@/types/database";
+import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
+import { IDENTITY_WITHDRAWN_REASON_PREFIX } from "@/lib/identity-withdrawal";
+import { retireUnfinishedHandoffs } from "@/lib/verification-handoff";
+import { notifyAdmins } from "@/lib/notify-admins";
+import { sendNotificationEmail } from "@/lib/email";
+import { escapeHtml } from "@/lib/html";
+import { SITE_URL } from "@/lib/site";
+import { VERIFICATION_PATH } from "@/lib/links";
+
+type Admin = SupabaseClient<Database>;
+
+/**
+ * One line of the consent history (consent_events, 0054) — the proof under
+ * art. 7(1) GDPR that a consent was given, and when it was withdrawn. Written
+ * right before the processing it allows. Never blocks: the consent itself is
+ * also stored on the verification row, and a missing history line must not
+ * stop a verification.
+ */
+export async function recordConsentEvent(
+  admin: Admin,
+  {
+    userId,
+    action,
+    context,
+    version = BIOMETRIC_CONSENT_VERSION,
+    bookingId = null,
+  }: {
+    userId: string;
+    action: "granted" | "withdrawn";
+    context: ConsentEventContext;
+    version?: string | null;
+    bookingId?: string | null;
+  }
+): Promise<void> {
+  const { error } = await admin.from("consent_events").insert({
+    user_id: userId,
+    kind: "biometric",
+    action,
+    context,
+    version,
+    booking_id: bookingId,
+  });
+  if (error) {
+    console.error("[biometric-consent] consent event not recorded", {
+      action,
+      context,
+      message: error.message,
+    });
+  }
+}
+
+/**
+ * Withdraws the biometric consent of `userId`: the selfie of the identity
+ * verification and every automatic comparison result go, the verification
+ * becomes 'withdrawn' (to be done again — without face comparison, if the
+ * person prefers), and the database pauses the person's private listings
+ * (sync_owner_fleet_with_identity). From the profile button, or by an admin
+ * on an e-mailed request.
+ *
+ * The licence photos stay: they are what a human checks, and the consent
+ * never covered them. A pre-pickup selfie the host has not decided on yet
+ * stays too (without its score) until that decision — the host compares it
+ * by eye, which is not biometric processing.
+ */
+export async function withdrawBiometricConsent(
+  admin: Admin,
+  userId: string,
+  source: "profile" | "admin_on_request"
+): Promise<{ error: string | null }> {
+  const { data: identity, error: identityError } = await admin
+    .from("identity_verifications")
+    .select(
+      "id, status, document_path, document_back_path, selfie_path, biometric_consent_at, biometric_consent_version, biometric_consent_withdrawn_at, updated_at"
+    )
+    .eq("user_id", userId)
+    .maybeSingle();
+  const { data: bookingVerifications, error: bookingError } = await admin
+    .from("booking_verifications")
+    .select("booking_id, status, selfie_path, face_match_result, face_match_score, bookings!inner(renter_id)")
+    .eq("bookings.renter_id", userId);
+  if (identityError || bookingError) {
+    console.error("[biometric-consent] could not read the consents", {
+      message: identityError?.message ?? bookingError?.message,
+    });
+    return { error: "Nie udało się wycofać zgody. Spróbuj ponownie za chwilę." };
+  }
+
+  const bookingRows = (bookingVerifications ?? []).filter(
+    (row) =>
+      row.face_match_score !== null ||
+      row.face_match_result === "match" ||
+      row.face_match_result === "no_match"
+  );
+  const identityActive =
+    !!identity &&
+    !!identity.biometric_consent_at &&
+    !identity.biometric_consent_withdrawn_at &&
+    identity.status !== "withdrawn";
+
+  if (!identityActive && bookingRows.length === 0) {
+    return { error: "Nie ma aktywnej zgody na porównanie twarzy — nie ma czego wycofać." };
+  }
+
+  const nowIso = new Date().toISOString();
+
+  if (identity && identityActive) {
+    // A phone session still open could finish later and bring a compared
+    // selfie back. Its licence photos are the verification's own, so kept.
+    await retireUnfinishedHandoffs(
+      admin,
+      userId,
+      [identity.document_path, identity.document_back_path].filter((p): p is string => !!p)
+    );
+
+    // The file first: should it fail, nothing has changed and a retry starts
+    // clean. Should the row update below fail instead, a retry finds the
+    // file already gone and finishes the job.
+    if (identity.selfie_path) {
+      const { error } = await admin.storage.from("id-documents").remove([identity.selfie_path]);
+      if (error) {
+        console.error("[biometric-consent] could not remove the selfie", { message: error.message });
+        return { error: "Nie udało się usunąć selfie. Spróbuj ponownie za chwilę." };
+      }
+    }
+
+    // A rejection stays a rejection (the admin's reason still applies);
+    // anything else has to be verified again.
+    const { data: changed, error } = await admin
+      .from("identity_verifications")
+      .update({
+        status: identity.status === "rejected" ? "rejected" : "withdrawn",
+        selfie_path: null,
+        face_match_score: null,
+        face_match_result: "not_run",
+        auto_review: null,
+        biometric_consent_withdrawn_at: nowIso,
+        ...(identity.selfie_path ? { selfie_purged_at: nowIso } : {}),
+        admin_alerted_at: null,
+      })
+      .eq("id", identity.id)
+      .eq("updated_at", identity.updated_at)
+      .select("id");
+    if (error) {
+      console.error("[biometric-consent] could not update the verification", { message: error.message });
+      return { error: "Nie udało się wycofać zgody. Spróbuj ponownie za chwilę." };
+    }
+    if (!changed || changed.length === 0) {
+      return { error: "Weryfikacja właśnie się zmieniła. Odśwież stronę i spróbuj ponownie." };
+    }
+
+    if (identity.selfie_path) {
+      await admin
+        .from("identity_verification_handoffs")
+        .update({ selfie_path: null })
+        .eq("user_id", userId)
+        .eq("selfie_path", identity.selfie_path);
+    }
+  }
+
+  for (const row of bookingRows) {
+    if (row.status === "approved" && row.selfie_path) {
+      // The host has decided: the selfie has served its purpose.
+      const { error: removeError } = await admin.storage.from("id-documents").remove([row.selfie_path]);
+      if (removeError) {
+        console.error("[biometric-consent] could not remove a pre-pickup selfie", {
+          bookingId: row.booking_id,
+          message: removeError.message,
+        });
+        continue;
+      }
+      await admin
+        .from("booking_verifications")
+        .update({ selfie_path: null, selfie_purged_at: nowIso, face_match_score: null, face_match_result: "not_run" })
+        .eq("booking_id", row.booking_id)
+        .eq("selfie_path", row.selfie_path);
+    } else {
+      // Still waiting on a human (art. 6(1)(b)/(f)): the photo stays, the
+      // machine's opinion of it goes. biometric_consent_at stays as the
+      // record of a past consent.
+      await admin
+        .from("booking_verifications")
+        .update({ face_match_score: null, face_match_result: "not_run" })
+        .eq("booking_id", row.booking_id);
+    }
+  }
+
+  await recordConsentEvent(admin, {
+    userId,
+    action: "withdrawn",
+    context: source,
+    version: identity?.biometric_consent_version ?? null,
+  });
+
+  // Paused by the database in the update above, if any were published.
+  const { count: pausedCount } = await admin
+    .from("cars")
+    .select("id", { count: "exact", head: true })
+    .eq("owner_id", userId)
+    .like("rejection_reason", `${IDENTITY_WITHDRAWN_REASON_PREFIX}%`);
+  const paused = pausedCount ?? 0;
+
+  const [{ data: authUser }, { data: profile }] = await Promise.all([
+    admin.auth.admin.getUserById(userId),
+    admin.from("profiles").select("full_name").eq("id", userId).maybeSingle(),
+  ]);
+  const email = authUser?.user?.email ?? null;
+  const fullName = profile?.full_name || email || "nieznany";
+
+  if (email) {
+    const items = [
+      ...(identityActive
+        ? [
+            "Usunęliśmy selfie z weryfikacji tożsamości i wynik automatycznego porównania.",
+            "Zdjęcia prawa jazdy zostają na koncie — usuniemy je razem z kontem albo zastąpimy nowymi przy kolejnej weryfikacji.",
+            "Aby znów dodawać auta i rezerwować, wyślij zdjęcia ponownie w profilu. Możesz to zrobić bez zgody na porównanie twarzy — wtedy zdjęcia sprawdzi człowiek z zespołu GoMambo, zwykle w ciągu 24 godzin.",
+          ]
+        : []),
+      ...(bookingRows.length > 0
+        ? ["Usunęliśmy wyniki automatycznych porównań selfie zrobionych przed odbiorem auta."]
+        : []),
+      ...(paused > 0
+        ? [
+            "Twoje auta zostały wstrzymane i wrócą do katalogu po zatwierdzeniu weryfikacji, jeśli mają oświadczenie o prawie do wynajmu.",
+          ]
+        : []),
+    ];
+    // Transactional: the person's own request, confirmed.
+    await sendNotificationEmail({
+      to: email,
+      subject: "GoMambo: zgoda na porównanie twarzy wycofana",
+      html: `
+        <p>Wycofano Twoją zgodę na porównanie twarzy (dane biometryczne) w GoMambo.</p>
+        <ul>${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
+        <p>Wycofanie zgody nie wpływa na zgodność z prawem przetwarzania przed jej wycofaniem.</p>
+        <p><a href="${SITE_URL}${VERIFICATION_PATH}">Przejdź do weryfikacji →</a></p>
+      `,
+    });
+  }
+
+  // Information only, so no queue entry: everything is already done.
+  await notifyAdmins(admin, {
+    link: `/admin/users/${userId}`,
+    email: {
+      subject: `Wycofanie zgody biometrycznej: ${fullName}`,
+      intro:
+        "Użytkownik wycofał zgodę na porównanie twarzy. Selfie i wyniki porównań zostały usunięte automatycznie — nic nie musisz robić. Weryfikacja wymaga powtórzenia, a prywatne auta tej osoby są wstrzymane.",
+      rows: [
+        ["Osoba", fullName],
+        ["E-mail", email],
+        ["Źródło", source === "profile" ? "przycisk w profilu" : "prośba e-mail (wykonane przez admina)"],
+        ["Poprzedni status", identity?.status ?? "brak"],
+        ["Wstrzymane auta", paused],
+      ],
+      cta: "Zobacz konto",
+    },
+  });
+
+  revalidatePath("/dashboard/profile");
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/cars");
+  return { error: null };
+}

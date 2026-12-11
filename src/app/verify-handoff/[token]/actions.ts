@@ -6,6 +6,9 @@ import { sendCodeEmail } from "@/lib/email";
 import { checkDocumentLegibility, detectFace } from "@/lib/face-match";
 import { assessIdentity, buildAutoReview, type IdentityAssessment } from "@/lib/identity-gates";
 import { alertAdminsAboutVerification } from "@/lib/identity-alerts";
+import { recordConsentEvent } from "@/lib/biometric-consent";
+import { claimIdentityCheck } from "@/lib/identity-check-attempts";
+import { identityCheckMessage } from "@/lib/identity-check-limits";
 import {
   abandonedClaimCutoff,
   codeMatches,
@@ -218,15 +221,19 @@ export async function claimHandoff(token: string, code: string): Promise<{ error
 
 type PhotoKind = "front" | "back" | "selfie";
 
+/**
+ * One photo of the phone session. With the biometric consent it is checked
+ * by AWS Rekognition on arrival (a face where one belongs, a legible
+ * document); without it — the consent is voluntary — nothing is sent to AWS
+ * and the photo is only stored for a human to look at.
+ */
 export async function uploadHandoffPhoto(
   token: string,
   kind: PhotoKind,
   consentGiven: boolean,
   formData: FormData
 ): Promise<{ error: string | null }> {
-  if (!consentGiven) {
-    return { error: "Zgoda na przetworzenie wizerunku jest wymagana, żeby kontynuować." };
-  }
+  const withConsent = consentGiven === true;
 
   const admin = createAdminClient();
   const handoff = await getHandoffByToken(token);
@@ -246,11 +253,23 @@ export async function uploadHandoffPhoto(
   if (problem === "size") return { error: "Zdjęcie jest za duże (maks. 5 MB). Zrób je ponownie." };
   if (problem) return { error: "Nie możemy odczytać tego zdjęcia. Zrób je ponownie." };
 
+  // Every photo with the consent reaches Rekognition below (front: face and
+  // text, back: text, selfie: face), so each one is counted first (SEC-9).
+  // Without the consent nothing below runs and nothing is counted.
+  if (withConsent) {
+    const claim = await claimIdentityCheck(admin, {
+      userId: handoff.user_id,
+      kind: "phone_photo",
+      handoffId: handoff.id,
+    });
+    if (!claim.ok) return { error: identityCheckMessage("phone_photo", claim.reason) };
+  }
+
   // Catch an obviously unusable shot (no face, or two people in frame)
   // right away instead of only discovering it once compareFaces() runs at
   // the very end of the flow. The back of a license has no photo on it, so
   // this only applies to the front (document photo) and the selfie.
-  if (kind === "front" || kind === "selfie") {
+  if (withConsent && (kind === "front" || kind === "selfie")) {
     const detection = await detectFace(buffer, kind === "selfie" ? "selfie" : "document");
     if (!detection.ok) {
       return {
@@ -268,7 +287,7 @@ export async function uploadHandoffPhoto(
 
   // Same idea for legibility — both sides of the document carry printed
   // text, the selfie doesn't, so this only applies to front/back.
-  if (kind === "front" || kind === "back") {
+  if (withConsent && (kind === "front" || kind === "back")) {
     const legibility = await checkDocumentLegibility(buffer);
     if (!legibility.ok) {
       return {
@@ -309,6 +328,9 @@ export async function uploadHandoffPhoto(
     // Each photo taken buys the session more time, so nobody actively
     // working through the steps is cut off half-way.
     handoff_expires_at: extendedHandoffExpiry(handoff),
+    // The consent as it stood for the latest photo; finalize falls back on it
+    // when the phone does not say (a reload of a finished session).
+    biometric_consent: withConsent,
   };
 
   const { data: updated, error: updateError } = await admin
@@ -382,6 +404,8 @@ type FinalizeResult = {
   result?: FaceMatchResult;
   approved?: boolean;
   status?: IdentityVerificationStatus;
+  /** Sent without the biometric consent: a human reviews it, nothing was compared. */
+  manual?: boolean;
 };
 
 const STILL_SAVING: FinalizeResult = {
@@ -408,7 +432,7 @@ async function storedOutcome(
   }
   const { data: existing } = await admin
     .from("identity_verifications")
-    .select("face_match_result, status")
+    .select("face_match_result, status, biometric_consent_at")
     .eq("user_id", handoff.user_id)
     .maybeSingle();
   // Reload of a finished session: report what actually happened, so the
@@ -418,6 +442,7 @@ async function storedOutcome(
     result: existing?.face_match_result,
     approved: existing?.status === "approved",
     status: existing?.status,
+    manual: existing?.status === "pending" && !existing?.biometric_consent_at,
   };
 }
 
@@ -432,7 +457,9 @@ async function recoverAbandonedClaim(
 ): Promise<FinalizeResult | "again"> {
   const { data: saved } = await admin
     .from("identity_verifications")
-    .select("id, status, face_match_result, document_path, document_back_path, selfie_path, updated_at")
+    .select(
+      "id, status, face_match_result, document_path, document_back_path, selfie_path, updated_at, biometric_consent_at"
+    )
     .eq("user_id", handoff.user_id)
     .maybeSingle();
 
@@ -454,6 +481,7 @@ async function recoverAbandonedClaim(
       result: saved.face_match_result,
       approved: saved.status === "approved",
       status: saved.status,
+      manual: saved.status === "pending" && !saved.biometric_consent_at,
     };
   }
 
@@ -522,11 +550,20 @@ async function recoverAbandonedClaim(
   return "again";
 }
 
-export async function finalizeHandoff(token: string): Promise<FinalizeResult> {
-  return finalize(token, true);
+/**
+ * `consentGiven`: the biometric consent as the phone shows it now. Left out
+ * (a reload of a finished session), the one stored with the latest photo
+ * decides.
+ */
+export async function finalizeHandoff(token: string, consentGiven?: boolean): Promise<FinalizeResult> {
+  return finalize(token, true, consentGiven);
 }
 
-async function finalize(token: string, mayRecover: boolean): Promise<FinalizeResult> {
+async function finalize(
+  token: string,
+  mayRecover: boolean,
+  consentGiven?: boolean
+): Promise<FinalizeResult> {
   const admin = createAdminClient();
   const handoff = await getHandoffByToken(token);
   if (!handoff) return { error: "Link jest nieprawidłowy lub wygasł.", terminal: true };
@@ -534,7 +571,7 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
     const outcome = await storedOutcome(admin, handoff, mayRecover);
     // Once only: the session is read afresh, and whatever happened to it
     // meanwhile (closed, claimed again) decides the answer.
-    return outcome === "again" ? finalize(token, false) : outcome;
+    return outcome === "again" ? finalize(token, false, consentGiven) : outcome;
   }
   if (handoff.status === "expired" || handoff.status === "cancelled") {
     return { error: inactiveMessage(handoff.status), terminal: true };
@@ -564,13 +601,39 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
   }
 
   // One shared assessment for both ways in (phone QR and desktop upload), so
-  // a gate tightened in one can't be silently missing from the other.
+  // a gate tightened in one can't be silently missing from the other. It is
+  // AWS Rekognition, so it runs only with the biometric consent; without it
+  // a human decides and nothing is sent to AWS.
   const [frontBuffer, selfieBuffer] = await Promise.all([
     frontBlob.arrayBuffer().then((buf) => Buffer.from(buf)),
     selfieBlob.arrayBuffer().then((buf) => Buffer.from(buf)),
   ]);
-  const assessment: IdentityAssessment = await assessIdentity(selfieBuffer, frontBuffer);
-  const matchOutcome = assessment.match;
+  const withConsent =
+    typeof consentGiven === "boolean" ? consentGiven : handoff.biometric_consent === true;
+  let assessment: IdentityAssessment | null = null;
+  if (withConsent) {
+    // Three paid requests follow. Counted before them (SEC-9). Over the day's
+    // limit the session cannot finish (it lives at most a few hours), so the
+    // answer is terminal and the phone points to the profile instead of
+    // offering a retry that would only fail again.
+    const claim = await claimIdentityCheck(admin, {
+      userId: handoff.user_id,
+      kind: "phone_finalize",
+      handoffId: handoff.id,
+    });
+    if (!claim.ok) {
+      return {
+        error: identityCheckMessage("phone_finalize", claim.reason),
+        terminal: claim.reason === "per_day",
+      };
+    }
+    await recordConsentEvent(admin, {
+      userId: handoff.user_id,
+      action: "granted",
+      context: "identity_phone",
+    });
+    assessment = await assessIdentity(selfieBuffer, frontBuffer);
+  }
 
   // Claim the session before writing anything. The assessment above takes
   // seconds, and meanwhile "Nowy kod" or a submission from the profile form
@@ -584,7 +647,7 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
   // "Spróbuj jeszcze raz" it still holds the previous attempt's id.
   const { data: claimed, error: claimError } = await admin
     .from("identity_verification_handoffs")
-    .update({ status: "completed", result_identity_verification_id: null })
+    .update({ status: "completed", result_identity_verification_id: null, biometric_consent: withConsent })
     .eq("id", handoff.id)
     .eq("status", "photos_uploaded")
     .select("id");
@@ -621,7 +684,9 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
 
   const { data: existing } = await admin
     .from("identity_verifications")
-    .select("id, status, rejection_reason, document_path, document_back_path, selfie_path, updated_at")
+    .select(
+      "id, status, rejection_reason, document_path, document_back_path, selfie_path, updated_at, decided_at"
+    )
     .eq("user_id", handoff.user_id)
     .maybeSingle();
 
@@ -630,10 +695,14 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
   // would replace the approval and, with any gate failing, drop the account
   // back to pending. Opening a session on an account that was ALREADY
   // approved requires an explicit "Zmień dokument" on the profile
-  // (createVerificationHandoff), so that one may proceed.
+  // (createVerificationHandoff), so that one may proceed. The decision time,
+  // not updated_at: the row also changes later without a new decision — the
+  // selfie deleted by the retention job, an alert stamp — and that must not
+  // close a session as "already verified".
   if (
     existing?.status === "approved" &&
-    new Date(existing.updated_at).getTime() > new Date(handoff.created_at).getTime()
+    new Date(existing.decided_at ?? existing.updated_at).getTime() >
+      new Date(handoff.created_at).getTime()
   ) {
     await admin.from("identity_verification_handoffs").update({ status: "cancelled" }).eq("id", handoff.id);
     const inUse = [existing.document_path, existing.document_back_path, existing.selfie_path];
@@ -654,20 +723,26 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
   // limit on attempts. After a rejection a human always looks again.
   const previouslyRejected = existing?.status === "rejected";
 
-  const autoApproved = assessment.passes && !previouslyRejected;
+  const autoApproved = !!assessment?.passes && !previouslyRejected;
+  const nowIso = new Date().toISOString();
 
+  // decided_at is stamped by the database (0054), never written here.
   const verificationRow = {
     document_path: handoff.document_front_path,
     document_back_path: handoff.document_back_path,
     selfie_path: handoff.selfie_path,
-    face_match_score: matchOutcome.score,
-    face_match_result: matchOutcome.result,
+    face_match_score: assessment?.match.score ?? null,
+    face_match_result: assessment?.match.result ?? ("not_run" as const),
     verification_method: "phone_handoff" as const,
-    biometric_consent_at: new Date().toISOString(),
-    biometric_consent_version: BIOMETRIC_CONSENT_VERSION,
+    // The consent belongs to these photos: a session finished without it
+    // clears the one given for earlier photos.
+    biometric_consent_at: withConsent ? nowIso : null,
+    biometric_consent_version: withConsent ? BIOMETRIC_CONSENT_VERSION : null,
+    biometric_consent_withdrawn_at: null,
+    selfie_purged_at: null,
     status: autoApproved ? ("approved" as const) : ("pending" as const),
     rejection_reason: null,
-    auto_review: buildAutoReview(assessment, previouslyRejected),
+    auto_review: assessment ? buildAutoReview(assessment, previouslyRejected) : null,
   };
 
   let verificationId: string;
@@ -738,8 +813,9 @@ async function finalize(token: string, mayRecover: boolean): Promise<FinalizeRes
 
   return {
     error: null,
-    result: matchOutcome.result,
+    result: assessment?.match.result ?? "not_run",
     approved: autoApproved,
     status: autoApproved ? "approved" : "pending",
+    manual: !withConsent,
   };
 }

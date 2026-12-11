@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { PARTNER_DOCUMENT_KINDS as KINDS, partnerDocumentLabel } from "./document-kinds";
+import { fileExtension, prepareDocumentFile } from "@/lib/image-resize";
+import { uploadRefusalMessage } from "@/lib/storage-errors";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const CONNECTION_FAILED =
@@ -29,25 +31,38 @@ export function PartnerDocuments({
     event.target.value = "";
     if (!file) return;
     setError(null);
-    if (file.size > MAX_BYTES) {
-      setError("Plik przekracza 10 MB.");
-      return;
-    }
 
     startTransition(async () => {
       try {
+        // The bucket takes a PDF or a JPEG/PNG/WebP/GIF up to 10 MB (0054):
+        // a HEIC or TIFF scan becomes a JPEG here, a photo over the limit is
+        // shrunk, and a .docx is refused with a message instead of an upload
+        // nobody could open.
+        const prepared = await prepareDocumentFile(
+          file,
+          MAX_BYTES,
+          "Dokument musi być PDF-em albo zdjęciem (JPG lub PNG)."
+        );
+        if (prepared.error !== undefined) {
+          setError(prepared.error);
+          return;
+        }
+        const upload = prepared.file;
+        const isPdf = upload.type === "application/pdf";
         const supabase = createClient();
-        const ext = file.name.split(".").pop() || "pdf";
         // Keyed on the PARTNER, not the uploader — the document belongs to the
         // company and every member of it must be able to read it.
-        const path = `${partnerId}/${crypto.randomUUID()}.${ext}`;
+        const path = `${partnerId}/${crypto.randomUUID()}.${isPdf ? "pdf" : fileExtension(upload, "jpg")}`;
         const { error: uploadError } = await supabase.storage
           .from("partner-documents")
-          .upload(path, file, { contentType: file.type });
+          .upload(path, upload, { contentType: upload.type });
         if (uploadError) {
           // Storage answers in English ("Failed to fetch"); logged, not shown.
           console.error("partner documents: upload failed", uploadError);
-          setError("Nie udało się wgrać pliku — sprawdź połączenie z internetem i spróbuj ponownie.");
+          setError(
+            uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 10, accepts: "document" }) ??
+              "Nie udało się wgrać pliku — sprawdź połączenie z internetem i spróbuj ponownie."
+          );
           return;
         }
         const result = await addPartnerDocument(kind, path, file.name);

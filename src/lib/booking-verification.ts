@@ -44,10 +44,10 @@ export async function requestBookingVerification(
     userId: booking.renter_id,
     type: "booking_verification_requested",
     subject: `Potwierdź tożsamość przed odbiorem: ${booking.carLabel}`,
-    body: `Przed wynajmem ${booking.carLabel} (${booking.start_date}) zrób krótkie selfie — porównamy je z dokumentem, który już zweryfikowaliśmy. Bez tego nie wyślemy Ci danych do odbioru.`,
+    body: `Przed wynajmem ${booking.carLabel} (${booking.start_date}) zrób krótkie selfie — osoba wydająca auto porówna je z Twoim prawem jazdy. Bez tego nie wyślemy Ci danych do odbioru.`,
     emailHtml: `
       <p>Twój wynajem zbliża się, więc prosimy o ostatni krok.</p>
-      <p><strong>Zrób selfie w aplikacji</strong> — porównamy je automatycznie z dokumentem, który już od Ciebie mamy. Zajmuje to kilkanaście sekund i robi się raz na wynajem.</p>
+      <p><strong>Zrób selfie w aplikacji</strong> — osoba wydająca auto porówna je ze zdjęciem w prawie jazdy, które już od Ciebie mamy. Jeśli się zgodzisz, pomoże w tym automatyczne porównanie (Amazon Rekognition) — zgoda jest dobrowolna. Zajmuje to kilkanaście sekund i robi się raz na wynajem.</p>
       <p>Robimy to, bo auto wydaje Ci prywatna osoba albo lokalna wypożyczalnia i musi mieć pewność, że odbiera je ta sama osoba, która rezerwowała. Dopóki tego nie zrobisz, nie wyślemy Ci numeru rejestracyjnego ani kontaktu do właściciela.</p>
       <p><a href="${SITE_URL}/dashboard/rentals">Potwierdź tożsamość →</a></p>
     `,

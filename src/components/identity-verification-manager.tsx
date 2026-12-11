@@ -17,7 +17,8 @@ import {
   type QualityGateMemory,
 } from "@/components/licence-photo-review";
 import type { IdentityVerificationStatus } from "@/types/database";
-import { BIOMETRIC_CONSENT_TEXT } from "@/lib/terms";
+import { BIOMETRIC_CONSENT_DETAILS, BIOMETRIC_CONSENT_TEXT } from "@/lib/terms";
+import { uploadRefusalMessage } from "@/lib/storage-errors";
 import {
   loadLicenceFile,
   prepareLicencePhoto,
@@ -27,6 +28,14 @@ import {
 import { UNREADABLE_IMAGE_MESSAGE, VerificationImageError } from "@/lib/verification-image";
 
 type LicenceSide = "front" | "back";
+
+// The file names a storage refusal is reported under: the uploads themselves
+// are camera blobs with made-up names.
+const SLOT_FILE_LABEL = {
+  front: "przód prawa jazdy",
+  back: "tył prawa jazdy",
+  selfie: "selfie",
+} as const;
 
 function releaseAdjusting(a: { source: LicenceSource; prepared: PreparedLicence } | null) {
   if (!a) return;
@@ -76,6 +85,7 @@ export function IdentityVerificationManager({
   initialDocumentBackUrl,
   initialSelfieUrl,
   verificationUpdatedAt = null,
+  consentWithdrawnLabel = null,
 }: {
   userId: string;
   initialStatus: IdentityVerificationStatus | null;
@@ -85,6 +95,8 @@ export function IdentityVerificationManager({
   initialSelfieUrl: string | null;
   /** Changes whenever the saved verification does — including a resubmission that kept the same status. */
   verificationUpdatedAt?: string | null;
+  /** When the biometric consent was withdrawn (formatted), for the 'withdrawn' status. */
+  consentWithdrawnLabel?: string | null;
 }) {
   const [status, setStatus] = useState(initialStatus);
   const [rejectionReason, setRejectionReason] = useState(initialRejectionReason);
@@ -93,6 +105,8 @@ export function IdentityVerificationManager({
   const [selfie, setSelfie] = useState<Blob | null>(null);
   const [preparing, setPreparing] = useState<"front" | "back" | null>(null);
   const [capturing, setCapturing] = useState(false);
+  // The biometric consent is voluntary: without it the photos go to a human
+  // and nothing is sent to AWS (identity-actions.ts).
   const [consent, setConsent] = useState(false);
   // An approved account replacing its documents, after saying so explicitly.
   const [replacing, setReplacing] = useState(false);
@@ -201,13 +215,13 @@ export function IdentityVerificationManager({
     (side === "front" ? frontInputRef : backInputRef).current?.click();
   }
 
-  const ready = Boolean(front && back && selfie && consent);
+  const ready = Boolean(front && back && selfie);
   const busy = isPending || preparing !== null || adjusting !== null;
 
   function startReplacing() {
     if (
       confirm(
-        "Wymienić zweryfikowany dokument? Nowe zdjęcia zastąpią obecne. Jeśli automat ich nie potwierdzi, weryfikacja wróci do sprawdzenia przez administratora i do tego czasu nie będzie można dodawać aut ani rezerwować."
+        "Wymienić zweryfikowany dokument? Nowe zdjęcia zastąpią obecne. Jeśli automat ich nie potwierdzi albo nie wyrazisz zgody na porównanie twarzy, weryfikacja wróci do sprawdzenia przez administratora i do tego czasu nie będzie można dodawać aut ani rezerwować."
       )
     ) {
       setError(null);
@@ -270,7 +284,14 @@ export function IdentityVerificationManager({
             .upload(path, blob, { contentType: "image/jpeg" });
           if (uploadError) {
             await discardUploads();
-            setError("Nie udało się wgrać zdjęcia. Sprawdź połączenie i spróbuj ponownie.");
+            console.error("[identity] photo upload failed", uploadError);
+            setError(
+              uploadRefusalMessage(uploadError, {
+                fileName: SLOT_FILE_LABEL[slot],
+                maxMb: 5,
+                accepts: "photo",
+              }) ?? "Nie udało się wgrać zdjęcia. Sprawdź połączenie i spróbuj ponownie."
+            );
             return;
           }
           uploadedPaths.push(path);
@@ -326,6 +347,15 @@ export function IdentityVerificationManager({
         <p className="text-sm text-destructive">Powód odrzucenia: {rejectionReason}</p>
       )}
 
+      {status === "withdrawn" && (
+        <p className="text-sm">
+          Zgoda na porównanie twarzy została wycofana
+          {consentWithdrawnLabel ? ` ${consentWithdrawnLabel}` : ""}. Selfie i wynik porównania
+          usunęliśmy. Aby znów dodawać auta i rezerwować, wyślij zdjęcia jeszcze raz — możesz to
+          zrobić bez zgody na porównanie twarzy.
+        </p>
+      )}
+
       {submitted && (
         <div className="flex flex-wrap gap-3">
           {[
@@ -371,8 +401,9 @@ export function IdentityVerificationManager({
           {replacing && (
             <div className="space-y-2 rounded-lg border border-yellow-600/30 bg-yellow-600/10 p-3 text-sm text-yellow-700 dark:text-yellow-400">
               <p>
-                Wymieniasz zweryfikowany dokument. Jeśli automat nie potwierdzi nowych zdjęć,
-                weryfikacja wróci do sprawdzenia przez administratora.
+                Wymieniasz zweryfikowany dokument. Jeśli automat nie potwierdzi nowych zdjęć (albo
+                wyślesz je bez zgody na porównanie twarzy), weryfikacja wróci do sprawdzenia przez
+                administratora.
               </p>
               <Button
                 type="button"
@@ -490,24 +521,40 @@ export function IdentityVerificationManager({
               />
             )}
 
-            <label className="flex items-start gap-2 text-xs text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={consent}
-                onChange={(e) => setConsent(e.target.checked)}
-                className="mt-0.5"
-                disabled={isPending}
-              />
-              <span>
-                {BIOMETRIC_CONSENT_TEXT}{" "}
-                <a href="/polityka-prywatnosci" target="_blank" className="underline">
-                  Polityka prywatności
-                </a>
-              </span>
-            </label>
+            <div className="space-y-2">
+              <label className="flex items-start gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={consent}
+                  onChange={(e) => setConsent(e.target.checked)}
+                  className="mt-0.5"
+                  disabled={isPending}
+                />
+                <span>
+                  {BIOMETRIC_CONSENT_TEXT}{" "}
+                  <a href="/polityka-prywatnosci" target="_blank" className="underline">
+                    Polityka prywatności
+                  </a>
+                </span>
+              </label>
+              <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+                {BIOMETRIC_CONSENT_DETAILS.map((detail) => (
+                  <li key={detail}>{detail}</li>
+                ))}
+              </ul>
+              <p className="text-xs">
+                {consent
+                  ? "Zdjęcia porówna automat — jeśli wszystko się zgadza, konto zostanie zatwierdzone od razu."
+                  : "Bez zgody zdjęcia sprawdzi człowiek z zespołu GoMambo, zwykle w ciągu 24 godzin. Zdjęć nie wysyłamy wtedy do Amazon Web Services."}
+              </p>
+            </div>
 
             <Button type="button" size="sm" disabled={!ready || busy} onClick={submit}>
-              {isPending ? "Sprawdzamy…" : "Wyślij do weryfikacji"}
+              {isPending
+                ? "Sprawdzamy…"
+                : consent
+                  ? "Wyślij do weryfikacji"
+                  : "Wyślij do ręcznej weryfikacji"}
             </Button>
 
             {sent && status === "pending" && (
@@ -520,7 +567,7 @@ export function IdentityVerificationManager({
                 hint comes back once new photos are being added. */}
             {!ready && !isPending && !(sent && !front && !back && !selfie) && (
               <p className="text-xs text-muted-foreground">
-                Potrzebne są wszystkie trzy zdjęcia i zgoda.
+                Potrzebne są wszystkie trzy zdjęcia.
               </p>
             )}
           </div>

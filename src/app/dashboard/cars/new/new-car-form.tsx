@@ -25,6 +25,7 @@ import {
   prepareDocumentFile,
   unreadablePhotoMessage,
 } from "@/lib/image-resize";
+import { uploadRefusalMessage } from "@/lib/storage-errors";
 import {
   CANCELLATION_POLICY_DESCRIPTIONS,
   CANCELLATION_POLICY_LABELS,
@@ -267,14 +268,18 @@ export function NewCarForm({
     }
   }
 
-  /** Upload into `folder`; false (with whatever did upload recorded) on failure. */
+  /**
+   * Upload into `folder`. Null on success; on failure the message to show
+   * (a refusal by the bucket limits names the file, anything else is
+   * UPLOAD_FAILED), with whatever did upload recorded in `stored`.
+   */
   async function uploadFiles(
     supabase: ReturnType<typeof createClient>,
     folder: string,
     photos: File[],
     insurance: File,
     stored: StoredFile[]
-  ): Promise<boolean> {
+  ): Promise<string | null> {
     for (let index = 0; index < photos.length; index++) {
       setStatus(`Wgrywanie zdjęcia ${index + 1} z ${photos.length}…`);
       const path = `${folder}/${crypto.randomUUID()}.${fileExtension(photos[index])}`;
@@ -283,7 +288,10 @@ export function NewCarForm({
         .upload(path, photos[index], { contentType: photos[index].type });
       if (uploadError) {
         console.error("new car form: photo upload failed", uploadError);
-        return false;
+        return (
+          uploadRefusalMessage(uploadError, { fileName: photos[index].name, maxMb: 5, accepts: "photo" }) ??
+          UPLOAD_FAILED
+        );
       }
       stored.push({ bucket: "car-images", path });
     }
@@ -296,10 +304,13 @@ export function NewCarForm({
       .upload(path, insurance, { contentType: insurance.type || undefined });
     if (uploadError) {
       console.error("new car form: policy upload failed", uploadError);
-      return false;
+      return (
+        uploadRefusalMessage(uploadError, { fileName: insurance.name, maxMb: 8, accepts: "document" }) ??
+        UPLOAD_FAILED
+      );
     }
     stored.push({ bucket: "car-insurance", path });
-    return true;
+    return null;
   }
 
   /**
@@ -368,8 +379,9 @@ export function NewCarForm({
     const stored: StoredFile[] = [];
     let keepFiles = false;
     try {
-      if (!(await uploadFiles(supabase, `${user.id}/${carId}`, photos, insurance, stored))) {
-        setError(UPLOAD_FAILED);
+      const uploadProblem = await uploadFiles(supabase, `${user.id}/${carId}`, photos, insurance, stored);
+      if (uploadProblem) {
+        setError(uploadProblem);
         return;
       }
 
@@ -452,8 +464,9 @@ export function NewCarForm({
         setError(SESSION_EXPIRED);
         return;
       }
-      if (!(await uploadFiles(supabase, `${user.id}/${carId}`, photos, insurance, stored))) {
-        setError(UPLOAD_FAILED);
+      const uploadProblem = await uploadFiles(supabase, `${user.id}/${carId}`, photos, insurance, stored);
+      if (uploadProblem) {
+        setError(uploadProblem);
         return;
       }
 

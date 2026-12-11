@@ -3,6 +3,8 @@ import { OPERATOR_ADDRESS, OPERATOR_NAME } from "@/lib/site";
 import type { Metadata } from "next";
 import { SiteFooter } from "@/components/site-footer";
 import { BackButton } from "@/components/back-button";
+import { CookieSettingsLink } from "@/components/cookie-settings-link";
+import { SELFIE_RETENTION_DAYS } from "@/lib/terms";
 
 export const metadata: Metadata = {
   title: "Polityka prywatności",
@@ -23,7 +25,7 @@ export default function PolitykaPrywatnosciPage() {
 
         <div className="space-y-2">
           <h1 className="text-2xl font-bold">Polityka prywatności</h1>
-          <p className="text-sm text-muted-foreground">Ostatnia aktualizacja: 17 listopada 2026</p>
+          <p className="text-sm text-muted-foreground">Ostatnia aktualizacja: 11 grudnia 2026</p>
         </div>
 
         <section className="space-y-2">
@@ -47,26 +49,53 @@ export default function PolitykaPrywatnosciPage() {
           <ul className="list-disc space-y-1 pl-6">
             {/* The phone is not optional: middleware sends every account
                 without one to /uzupelnij-dane before the dashboard opens. */}
-            <li>dane podane przy rejestracji i uzupełnieniu konta: imię i nazwisko, adres e-mail, hasło (przechowywane w formie zaszyfrowanej), numer telefonu (wymagany do korzystania z konta), opcjonalnie zdjęcie profilowe,</li>
-            <li>dane ogłoszeń dodawanych przez właścicieli pojazdów: marka, model, rok, cena, miasto, opis, zdjęcia, a także dokumenty pojazdu wymagane do jego dodania (np. dowód rejestracyjny, polisa OC),</li>
+            <li>
+              dane konta: imię i nazwisko, adres e-mail, hasło (przechowywane wyłącznie w postaci
+              skrótu kryptograficznego), numer telefonu (wymagany do korzystania z konta),
+              opcjonalnie zdjęcie profilowe, ustawienia powiadomień oraz data i wersja
+              zaakceptowanego Regulaminu,
+            </li>
+            <li>
+              dane ogłoszeń dodawanych przez właścicieli pojazdów: marka, model, rok, cena, miasto,
+              opis, zdjęcia auta, dostępność, a także dane wymagane do dopuszczenia auta: numer
+              rejestracyjny, plik polisy OC, daty ważności OC i badania technicznego oraz
+              oświadczenie o prawie do wynajmu auta,
+            </li>
             {/* What /dashboard/firma collects. For a sole trader (JDG) these
                 identify a person, so they are personal data too. */}
             <li>dane firmy podawane przez wypożyczalnie przy zakładaniu konta firmy: nazwa firmy, NIP, REGON, numer KRS, adres, e-mail i telefon kontaktowy, miasto działalności i opis firmy, a także przesłane dokumenty firmy (np. odpis z KRS, wydruk z CEIDG, potwierdzenie NIP, polisa floty) — w przypadku jednoosobowej działalności gospodarczej są to również dane osobowe,</li>
             <li>
-              dokument tożsamości (prawo jazdy) oraz zdjęcie selfie przesyłane w procesie
-              weryfikacji tożsamości, w tym{" "}
-              <strong>dane biometryczne</strong> — wynik automatycznego porównania
-              wizerunku z selfie ze zdjęciem na dokumencie, wykorzystywany do
-              potwierdzenia, że dokument należy do osoby zakładającej konto,
+              weryfikacja tożsamości: zdjęcia obu stron prawa jazdy (wraz z danymi widocznymi na
+              dokumencie) i selfie zrobione na żywo; za Twoją zgodą także wyniki automatycznej
+              oceny tych zdjęć — wynik porównania twarzy z selfie i z dokumentu (procent
+              zgodności, czyli <strong>dane biometryczne</strong>), odczytana data ważności prawa
+              jazdy i ocena ostrości selfie — oraz historia udzielenia i wycofania tej zgody,
             </li>
-            <li>zdjęcia wykonywane przy odbiorze i zwrocie pojazdu oraz treść wiadomości wymienianych w czacie między użytkownikami,</li>
-            <li>oceny i opinie wystawiane po zakończonym wynajmie,</li>
-            <li>adres IP oraz dane techniczne przeglądarki — w zakresie niezbędnym do zapewnienia bezpieczeństwa i poprawnego działania Serwisu.</li>
+            <li>
+              potwierdzenie tożsamości przed odbiorem auta: nowe selfie, za Twoją zgodą wynik jego
+              automatycznego porównania ze zdjęciem w prawie jazdy, oraz decyzja osoby wydającej
+              auto,
+            </li>
+            <li>
+              rezerwacje i płatności: auto, terminy, kwoty, status płatności, kaucji, zwrotów i
+              dopłat, identyfikatory płatności w Stripe (danych karty nie widzimy i nie
+              przechowujemy), przy płatności przelewem — dane z potwierdzenia przelewu; u
+              właścicieli — identyfikator konta wypłat Stripe,
+            </li>
+            <li>
+              zdjęcia wykonywane przy odbiorze i zwrocie pojazdu, zgłoszenia szkód, treść
+              wiadomości w czacie (między użytkownikami oraz z zespołem GoMambo), oceny i opinie,
+            </li>
+            <li>
+              adres IP oraz dane techniczne przeglądarki — w zakresie niezbędnym do zapewnienia
+              bezpieczeństwa i poprawnego działania Serwisu.
+            </li>
           </ul>
           <p>
-            Dane biometryczne przetwarzane są wyłącznie za Twoją odrębną, wyraźną zgodą,
-            udzielaną bezpośrednio przed przesłaniem zdjęć w procesie weryfikacji, i
-            wyłącznie w celu opisanym w sekcji 3 poniżej.
+            Podanie danych jest dobrowolne, ale bez danych konta, numeru telefonu i zatwierdzonej
+            weryfikacji tożsamości nie można dodawać aut ani ich wynajmować. Zgoda na
+            automatyczne porównanie twarzy jest w pełni dobrowolna — bez niej zdjęcia sprawdza
+            człowiek (sekcja 4).
           </p>
         </section>
 
@@ -74,141 +103,294 @@ export default function PolitykaPrywatnosciPage() {
           <h2 className="text-lg font-semibold">3. Cele i podstawy prawne przetwarzania</h2>
           <ul className="list-disc space-y-1 pl-6">
             <li>
-              założenie i obsługa konta oraz publikacja ogłoszeń — art. 6 ust. 1 lit. b
-              RODO (wykonanie umowy, czyli świadczenie usług Serwisu),
+              założenie i prowadzenie konta, publikacja ogłoszeń, rezerwacje, płatności, kaucje i
+              wypłaty, komunikacja w sprawie wynajmu oraz przekazanie danych potrzebnych do
+              odbioru auta — art. 6 ust. 1 lit. b RODO (wykonanie umowy),
             </li>
             <li>
-              weryfikacja ogłoszeń, zapobieganie nadużyciom oraz wysyłka powiadomień
-              e-mail związanych z kontem i ogłoszeniami — art. 6 ust. 1 lit. f RODO
-              (prawnie uzasadniony interes administratora),
+              weryfikacja tożsamości i prawa jazdy przez człowieka (zdjęcia dokumentu i selfie)
+              oraz potwierdzenie tożsamości przed odbiorem auta przez osobę wydającą auto — art. 6
+              ust. 1 lit. b i f RODO (wykonanie umowy oraz prawnie uzasadniony interes w
+              bezpieczeństwie wynajmu i przeciwdziałaniu oszustwom),
             </li>
             <li>
-              rozpatrywanie reklamacji i korespondencja z użytkownikiem — art. 6 ust. 1
-              lit. b i f RODO,
+              automatyczne porównanie twarzy (dane biometryczne) i automatyczne zatwierdzenie
+              weryfikacji — art. 9 ust. 2 lit. a oraz art. 22 ust. 2 lit. c RODO (Twoja wyraźna
+              zgoda); szczegóły w sekcji 4,
             </li>
             <li>
-              weryfikacja tożsamości i uprawnień do kierowania pojazdami, w tym
-              automatyczne porównanie wizerunku z selfie ze zdjęciem dokumentu
-              tożsamości w celu przeciwdziałania oszustwom i kradzieży tożsamości — w
-              zakresie danych biometrycznych: art. 9 ust. 2 lit. a RODO (Twoja wyraźna,
-              odrębna zgoda), w pozostałym zakresie: art. 6 ust. 1 lit. f RODO
-              (uzasadniony interes w zapewnieniu bezpieczeństwa wynajmu). Zgodę na
-              przetwarzanie danych biometrycznych możesz w każdej chwili wycofać,
-              kontaktując się pod adresem podanym w sekcji 9 — nie wpływa to na zgodność
-              z prawem przetwarzania dokonanego przed jej wycofaniem, ale może
-              uniemożliwić korzystanie z funkcji wymagających zweryfikowanego konta.
+              wypełnianie obowiązków prawnych, np. podatkowych i rachunkowych, rozpatrywanie
+              reklamacji oraz odpowiadanie na żądania uprawnionych organów — art. 6 ust. 1 lit. c
+              RODO,
+            </li>
+            <li>
+              bezpieczeństwo Serwisu (ochrona formularzy przed botami, logi techniczne, wykrywanie
+              nadużyć), powiadomienia e-mail i SMS o koncie, rezerwacjach i ogłoszeniach, obsługa
+              zapytań w czacie, rozstrzyganie sporów oraz ustalanie, dochodzenie i obrona roszczeń
+              — art. 6 ust. 1 lit. f RODO (prawnie uzasadniony interes administratora),
+            </li>
+            <li>
+              statystyki odwiedzin (Google Analytics) — art. 6 ust. 1 lit. a RODO (Twoja zgoda na
+              cookies analityczne).
             </li>
           </ul>
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-lg font-semibold">4. Odbiorcy danych</h2>
-          <p>Dane są powierzane następującym podmiotom przetwarzającym, wspierającym działanie Serwisu:</p>
-          <ul className="list-disc space-y-1 pl-6">
-            <li>Supabase — baza danych, uwierzytelnianie użytkowników i przechowywanie zdjęć,</li>
-            <li>Vercel — hosting i infrastruktura serwerowa Serwisu,</li>
-            <li>Resend — wysyłka wiadomości e-mail (powiadomienia o rejestracji i nowych ogłoszeniach),</li>
-            <li>Google Analytics (Google Ireland Ltd.) — wyłącznie po wyrażeniu zgody na cookies analityczne, opisane w sekcji 7,</li>
-            <li>Google reCAPTCHA (Google Ireland Ltd.) — ochrona formularzy przed botami i spamem, w oparciu o prawnie uzasadniony interes administratora (bezpieczeństwo Serwisu),</li>
-            <li>
-              Amazon Web Services (AWS), usługa Amazon Rekognition — wyłącznie do
-              automatycznego porównania zdjęcia selfie ze zdjęciem dokumentu tożsamości
-              podczas weryfikacji konta; przetwarzanie odbywa się w regionie
-              zlokalizowanym w Unii Europejskiej, a przesłane zdjęcia nie są
-              wykorzystywane przez AWS do trenowania własnych modeli.
-            </li>
-          </ul>
+          <h2 className="text-lg font-semibold">
+            4. Automatyczne porównanie twarzy i decyzje automatyczne
+          </h2>
           <p>
-            Dostawcy ci mogą przetwarzać dane na serwerach zlokalizowanych poza
-            Europejskim Obszarem Gospodarczym (w szczególności w USA). W takich
-            przypadkach przekazanie danych odbywa się w oparciu o standardowe klauzule
-            umowne zatwierdzone przez Komisję Europejską lub inny odpowiedni mechanizm
-            przewidziany przepisami RODO.
-          </p>
-        </section>
-
-        <section className="space-y-2">
-          <h2 className="text-lg font-semibold">5. Okres przechowywania danych</h2>
-          <p>
-            Dane konta i ogłoszeń przechowywane są przez czas istnienia konta w Serwisie.
-            Po usunięciu konta dane są usuwane lub anonimizowane, chyba że ich dalsze
-            przechowywanie jest wymagane przepisami prawa.
+            Za Twoją wyraźną zgodą porównujemy selfie ze zdjęciem w prawie jazdy w usłudze Amazon
+            Rekognition (Amazon Web Services, region w Unii Europejskiej). Automat sprawdza też,
+            czy na selfie jest jedna osoba i czy zdjęcie jest ostre, czy dokument jest prawem
+            jazdy i czy jego data ważności (pole 4b) nie minęła.
           </p>
           <p>
-            Zdjęcia dokumentu tożsamości i selfie oraz wynik ich automatycznego
-            porównania przechowywane są przez czas niezbędny do przeprowadzenia
-            weryfikacji i rozpatrzenia ewentualnej reklamacji dotyczącej jej wyniku, nie
-            dłużej jednak niż przez okres istnienia konta. Po usunięciu konta lub
-            wycofaniu zgody na przetwarzanie danych biometrycznych zdjęcia te są trwale
-            usuwane.
-          </p>
-        </section>
-
-        <section className="space-y-2">
-          <h2 className="text-lg font-semibold">6. Prawa użytkownika</h2>
-          <p>W związku z przetwarzaniem danych osobowych przysługuje Ci prawo do:</p>
-          <ul className="list-disc space-y-1 pl-6">
-            <li>dostępu do swoich danych oraz otrzymania ich kopii,</li>
-            <li>sprostowania (poprawienia) danych,</li>
-            <li>usunięcia danych („prawo do bycia zapomnianym&rdquo;),</li>
-            <li>ograniczenia przetwarzania,</li>
-            <li>przenoszenia danych,</li>
-            <li>wniesienia sprzeciwu wobec przetwarzania opartego na uzasadnionym interesie,</li>
-            <li>
-              wniesienia skargi do Prezesa Urzędu Ochrony Danych Osobowych (UODO), jeśli
-              uznasz, że przetwarzanie narusza przepisy RODO.
-            </li>
-          </ul>
-          <p>
-            W celu realizacji powyższych praw skontaktuj się pod adresem{" "}
+            Gdy wszystkie warunki są spełnione — zgodność twarzy co najmniej 99%, jedna osoba w
+            kadrze, dokument jest prawem jazdy, data ważności nie minęła, selfie jest ostre, a
+            wcześniej nie odrzuciliśmy Twojej weryfikacji — konto zostaje zatwierdzone
+            automatycznie, bez udziału człowieka. To decyzja oparta wyłącznie na zautomatyzowanym
+            przetwarzaniu (art. 22 RODO), podejmowana na podstawie Twojej wyraźnej zgody. Automat
+            nigdy nie odrzuca weryfikacji — każdy inny przypadek rozstrzyga człowiek z zespołu
+            GoMambo, który może też w każdej chwili sprawdzić weryfikację zatwierdzoną
+            automatycznie. Masz prawo do interwencji człowieka, do przedstawienia własnego
+            stanowiska i do zakwestionowania decyzji — napisz na{" "}
             <a href="mailto:kontakt@gomambo.pl" className="underline">
               kontakt@gomambo.pl
             </a>
             .
           </p>
+          <p>
+            Zgoda jest dobrowolna. Bez niej zdjęcia sprawdza człowiek z zespołu GoMambo (zwykle w
+            ciągu 24 godzin), a zdjęć nie przesyłamy do Amazon Web Services.
+          </p>
+          <p>
+            Zgodę możesz wycofać w każdej chwili przyciskiem „Wycofaj zgodę biometryczną” w
+            profilu (sekcja „Weryfikacja tożsamości”) albo pisząc na{" "}
+            <a href="mailto:kontakt@gomambo.pl" className="underline">
+              kontakt@gomambo.pl
+            </a>
+            . Od razu usuwamy wtedy selfie z weryfikacji tożsamości i wszystkie wyniki porównań
+            twarzy. Weryfikację trzeba powtórzyć — można to zrobić bez porównania twarzy. Do
+            czasu jej zatwierdzenia nie można dodawać aut ani rezerwować, a prywatne auta są
+            wstrzymane i wracają do katalogu po zatwierdzeniu. Selfie sprzed odbioru auta, które
+            czeka jeszcze na potwierdzenie osoby wydającej auto, zostaje do tego potwierdzenia
+            (już bez wyniku porównania). Wycofanie zgody nie wpływa na zgodność z prawem
+            przetwarzania przed jej wycofaniem.
+          </p>
+          <p>
+            Przed odbiorem auta prosimy o nowe selfie. Osoba wydająca auto widzi je razem ze
+            zdjęciami Twojego prawa jazdy do chwili potwierdzenia. Za Twoją odrębną zgodą selfie
+            jest dodatkowo porównywane automatycznie, a wynik jest dla osoby wydającej auto tylko
+            podpowiedzią — decyzję zawsze podejmuje człowiek.
+          </p>
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-lg font-semibold">7. Pliki cookies</h2>
+          <h2 className="text-lg font-semibold">5. Odbiorcy danych</h2>
+          <p>Twoje dane otrzymują:</p>
+          <ul className="list-disc space-y-1 pl-6">
+            {/* Matches what the database exposes (profile_cards, 0054): the
+                other side gets no phone number. The renter receives the
+                owner's phone only in the pickup details, after confirmation. */}
+            <li>
+              druga strona wynajmu albo rozmowy — osoba, z którą masz rezerwację lub rozmowę w
+              czacie, widzi imię i nazwisko, zdjęcie profilowe i wiadomości. Przed odbiorem auta
+              osoba wydająca auto widzi Twoje selfie i zdjęcia prawa jazdy do chwili
+              potwierdzenia, a najemca po potwierdzeniu otrzymuje w danych do odbioru numer
+              rejestracyjny auta oraz imię, nazwisko i telefon właściciela,
+            </li>
+            <li>
+              zespół GoMambo (administratorzy Serwisu) — w zakresie potrzebnym do weryfikacji,
+              obsługi rezerwacji, płatności, kaucji i zgłoszeń; ma też wgląd w treść rozmów w
+              czacie, np. przy wyjaśnianiu zgłoszeń, sporów i podejrzeń nadużyć.
+            </li>
+          </ul>
+          <p>Podmioty przetwarzające dane na nasze zlecenie:</p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li>
+              Supabase Inc. — baza danych, logowanie i przechowywanie plików (serwery w UE,
+              Frankfurt),
+            </li>
+            <li>Vercel Inc. — hosting Serwisu (funkcje serwera w UE, Frankfurt),</li>
+            <li>Resend Inc. — wysyłka wiadomości e-mail,</li>
+            <li>
+              Amazon Web Services — usługa Amazon Rekognition, wyłącznie za Twoją zgodą: porównanie
+              twarzy, wykrycie twarzy na zdjęciach, odczyt daty ważności i ocena czytelności prawa
+              jazdy; przetwarzanie odbywa się w regionie AWS w Unii Europejskiej,
+            </li>
+            <li>SMSAPI — wysyłka SMS, jeśli włączysz powiadomienia SMS,</li>
+            <li>
+              Google Ireland Ltd. — Google reCAPTCHA (ochrona formularzy przed botami) oraz,
+              wyłącznie po wyrażeniu zgody na cookies analityczne, Google Analytics.
+            </li>
+          </ul>
           <p>
-            Serwis wykorzystuje niezbędne pliki cookies, odpowiedzialne za utrzymanie
-            sesji zalogowanego użytkownika (uwierzytelnianie), oraz pliki cookies
-            Google reCAPTCHA, chroniące formularze przed botami i spamem. Te pliki
-            cookies nie wymagają odrębnej zgody użytkownika — są niezbędne do
-            bezpiecznego działania Serwisu.
+            Samodzielni administratorzy (przetwarzają dane na własny rachunek, według własnych
+            polityk prywatności):
+          </p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li>
+              Stripe Payments Europe, Ltd. (Irlandia) — płatności kartą, kaucje i wypłaty dla
+              właścicieli. Dane karty podajesz bezpośrednio Stripe. Właściciele zakładający konto
+              wypłat przechodzą weryfikację tożsamości (KYC) prowadzoną przez Stripe.{" "}
+              <a
+                href="https://stripe.com/pl/privacy"
+                className="underline"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Polityka prywatności Stripe
+              </a>
+              ,
+            </li>
+            <li>
+              OpenStreetMap Foundation oraz unpkg.com — przy wyświetlaniu mapy Twoja przeglądarka
+              pobiera z ich serwerów fragmenty mapy i ikony, przekazując im swój adres IP,
+            </li>
+            <li>
+              organy publiczne i sądy — gdy obowiązek przekazania danych wynika z przepisów prawa.
+            </li>
+          </ul>
+          <p>
+            Niektórzy z tych dostawców to firmy z USA albo należące do grup z USA, więc dane mogą
+            być przekazywane poza Europejski Obszar Gospodarczy. Odbywa się to na podstawie
+            decyzji Komisji Europejskiej stwierdzającej odpowiedni stopień ochrony (EU-US Data
+            Privacy Framework) — wobec dostawców nią objętych — albo standardowych klauzul
+            umownych zatwierdzonych przez Komisję Europejską.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="text-lg font-semibold">6. Okres przechowywania danych</h2>
+          <ul className="list-disc space-y-1 pl-6">
+            <li>
+              Konto i dane z nim związane (ogłoszenia, rezerwacje, wiadomości, opinie, zdjęcia z
+              odbioru i zwrotu, zgłoszenia) — do usunięcia konta. Konto usuniesz w profilu („Usuń
+              konto”) albo na prośbę wysłaną na kontakt@gomambo.pl. Usunięcie konta trwale usuwa
+              te dane z naszej bazy i plików — także rezerwacje i rozmowy widoczne dla drugiej
+              strony. Konta nie można usunąć, dopóki trwa rozliczenie kaucji.
+            </li>
+            <li>
+              Dane płatności przechowywane przez Stripe — przez okres wymagany od Stripe
+              przepisami (m.in. o przeciwdziałaniu praniu pieniędzy), także po usunięciu konta w
+              GoMambo.
+            </li>
+            <li>
+              Zdjęcia prawa jazdy — do usunięcia konta albo do kolejnej weryfikacji (poprzednie
+              zdjęcia usuwamy w chwili zapisania nowych).
+            </li>
+            <li>
+              Selfie z weryfikacji tożsamości — do decyzji (zatwierdzenia albo odrzucenia) i
+              jeszcze {SELFIE_RETENTION_DAYS} dni po niej, na wypadek reklamacji lub wyjaśniania
+              nadużyć; po wycofaniu zgody na porównanie twarzy — od razu.
+            </li>
+            <li>
+              Selfie zrobione przed odbiorem auta — {SELFIE_RETENTION_DAYS} dni po potwierdzeniu
+              tożsamości przez osobę wydającą auto (albo przez GoMambo), a jeśli do potwierdzenia
+              nie dojdzie — {SELFIE_RETENTION_DAYS} dni po planowanym końcu wynajmu.
+            </li>
+            <li>
+              Zdjęcia z niedokończonej weryfikacji (np. przerwanej sesji na telefonie albo
+              wysyłki, która nie doszła do skutku) — usuwamy automatycznie w ciągu 2 dni.
+            </li>
+            <li>
+              Wynik automatycznego porównania twarzy i szczegóły automatycznej oceny — do
+              kolejnej weryfikacji, wycofania zgody albo usunięcia konta.
+            </li>
+            <li>
+              Historia udzielenia i wycofania zgody na porównanie twarzy — do usunięcia konta,
+              jako dowód zgody.
+            </li>
+            <li>Decyzja w sprawie cookies — 12 miesięcy, w Twojej przeglądarce.</li>
+            <li>
+              Logi techniczne u dostawców hostingu — krótko, zwykle nie dłużej niż 7 dni.
+            </li>
+          </ul>
+          <p>
+            Jeżeli przepisy (np. podatkowe) wymagają dłuższego przechowywania określonych danych,
+            przechowujemy je przez okres wymagany prawem.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="text-lg font-semibold">7. Twoje prawa</h2>
+          <p>W związku z przetwarzaniem danych osobowych przysługuje Ci prawo do:</p>
+          <ul className="list-disc space-y-1 pl-6">
+            <li>dostępu do danych i otrzymania ich kopii,</li>
+            <li>sprostowania danych,</li>
+            <li>usunięcia danych — konto możesz usunąć w profilu („Usuń konto”),</li>
+            <li>ograniczenia przetwarzania,</li>
+            <li>przenoszenia danych przetwarzanych na podstawie umowy lub zgody,</li>
+            <li>sprzeciwu wobec przetwarzania opartego na prawnie uzasadnionym interesie,</li>
+            <li>
+              wycofania zgody w dowolnym momencie — zgodę na porównanie twarzy wycofasz
+              przyciskiem „Wycofaj zgodę biometryczną” w profilu, a zgodę na cookies analityczne
+              linkiem „Ustawienia cookies” w stopce strony; wycofanie zgody nie wpływa na
+              zgodność z prawem przetwarzania przed jej wycofaniem,
+            </li>
+            <li>
+              przy automatycznym zatwierdzeniu weryfikacji — interwencji człowieka, przedstawienia
+              własnego stanowiska i zakwestionowania decyzji (art. 22 ust. 3 RODO),
+            </li>
+            <li>
+              wniesienia skargi do Prezesa Urzędu Ochrony Danych Osobowych (ul. Stawki 2, 00-193
+              Warszawa), jeśli uznasz, że przetwarzanie narusza RODO.
+            </li>
+          </ul>
+          <p>
+            Aby skorzystać z tych praw, napisz na{" "}
+            <a href="mailto:kontakt@gomambo.pl" className="underline">
+              kontakt@gomambo.pl
+            </a>
+            . Odpowiemy bez zbędnej zwłoki, najpóźniej w ciągu miesiąca.
+          </p>
+        </section>
+
+        <section className="space-y-2">
+          <h2 className="text-lg font-semibold">8. Pliki cookies</h2>
+          <p>
+            Serwis używa niezbędnych plików cookies: utrzymujących sesję zalogowanego
+            użytkownika, zapamiętujących Twoją decyzję w sprawie cookies (plik
+            gomambo-cookie-consent, 12 miesięcy) oraz cookies Google reCAPTCHA, chroniących
+            formularze przed botami i spamem. Te pliki są potrzebne do bezpiecznego działania
+            Serwisu i nie wymagają zgody.
           </p>
           <p>
-            Za Twoją zgodą Serwis korzysta również z plików cookies Google Analytics,
-            które pomagają nam analizować ruch w Serwisie (liczbę odwiedzin,
-            odwiedzane podstrony, źródła wizyt). Zgodę można wyrazić lub odrzucić w
-            banerze wyświetlanym przy pierwszej wizycie w Serwisie; brak zgody nie
-            ogranicza dostępu do żadnych funkcji Serwisu. Więcej informacji o
-            przetwarzaniu danych przez Google znajduje się w{" "}
+            Za Twoją zgodą Serwis korzysta z plików cookies Google Analytics (statystyki
+            odwiedzin: liczba wizyt, odwiedzane podstrony, źródła wizyt). Na stronach z poufnym
+            adresem (linki logowania z e-maila, sesja weryfikacji na telefonie) Google Analytics
+            nie działa. Zgodę możesz w każdej chwili zmienić lub wycofać przyciskiem{" "}
+            <CookieSettingsLink className="underline" /> (także w stopce strony); po wycofaniu
+            wyłączamy Google Analytics i usuwamy jego pliki cookies z Twojej przeglądarki. Brak
+            zgody nie ogranicza żadnych funkcji Serwisu. Więcej o przetwarzaniu danych przez
+            Google:{" "}
             <a
               href="https://policies.google.com/privacy"
               className="underline"
               target="_blank"
               rel="noreferrer"
             >
-              polityce prywatności Google
+              polityka prywatności Google
             </a>
             .
           </p>
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-lg font-semibold">8. Bezpieczeństwo danych</h2>
+          <h2 className="text-lg font-semibold">9. Bezpieczeństwo danych</h2>
           <p>
-            Hasła użytkowników przechowywane są w formie zaszyfrowanej. Dostęp do danych
-            w bazie ograniczony jest regułami bezpieczeństwa (Row Level Security),
-            zapewniającymi, że użytkownik ma dostęp wyłącznie do własnych danych, a dane
-            ogłoszeń oczekujących na zatwierdzenie widoczne są jedynie dla ich właściciela
-            oraz administratora.
+            Hasła przechowujemy wyłącznie w postaci skrótu kryptograficznego. Dostęp do danych w
+            bazie ograniczają reguły bezpieczeństwa (Row Level Security): każdy użytkownik ma
+            dostęp do własnych danych oraz do danych drugiej strony w zakresie opisanym w sekcji
+            5. Zdjęcia dokumentów i selfie przechowujemy w prywatnym magazynie plików, a podgląd
+            jest możliwy tylko przez krótko ważne linki.
           </p>
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-lg font-semibold">9. Kontakt</h2>
+          <h2 className="text-lg font-semibold">10. Kontakt</h2>
           <p>
             W sprawach dotyczących ochrony danych osobowych napisz na adres{" "}
             <a href="mailto:kontakt@gomambo.pl" className="underline">

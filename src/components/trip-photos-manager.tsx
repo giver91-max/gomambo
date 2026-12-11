@@ -18,6 +18,7 @@ import {
   resizeImageForUpload,
   unreadablePhotoMessage,
 } from "@/lib/image-resize";
+import { uploadRefusalMessage } from "@/lib/storage-errors";
 import type { FuelLevel, TripPhotoStage } from "@/types/database";
 
 const selectClassName =
@@ -179,7 +180,10 @@ function PhotoStageSection({
             .upload(path, image, { contentType: image.type });
           if (uploadError) {
             console.error("trip photos: upload failed", uploadError);
-            setError(`Nie udało się wgrać zdjęcia „${file.name}”. Sprawdź internet i spróbuj ponownie.`);
+            setError(
+              uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 5, accepts: "photo" }) ??
+                `Nie udało się wgrać zdjęcia „${file.name}”. Sprawdź internet i spróbuj ponownie.`
+            );
             continue;
           }
           const result = await addTripPhoto(bookingId, stage, path);

@@ -5,7 +5,11 @@ import { SelfieCapture } from "@/components/selfie-capture";
 import { submitBookingVerificationSelfie } from "@/app/dashboard/rentals/verification-actions";
 import { Button } from "@/components/ui/button";
 import type { BookingVerificationStatus } from "@/lib/booking-verification";
-import { BIOMETRIC_CONSENT_TEXT } from "@/lib/terms";
+import {
+  BOOKING_BIOMETRIC_CONSENT_TEXT,
+  BOOKING_SELFIE_RETENTION_NOTE,
+  BOOKING_SHARE_ACK_TEXT,
+} from "@/lib/terms";
 
 /**
  * The renter's side of the pre-rental check. Deliberately blunt about why it
@@ -24,7 +28,11 @@ export function BookingVerificationRenter({
   depositPending?: boolean;
 }) {
   const [capturing, setCapturing] = useState(false);
-  const [consent, setConsent] = useState(false);
+  // Required: the host sees the photos — that is the check.
+  const [shareAck, setShareAck] = useState(false);
+  // Voluntary: the automatic comparison (biometric data). Without it the host
+  // compares by eye and nothing is sent to AWS.
+  const [biometric, setBiometric] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -57,8 +65,8 @@ export function BookingVerificationRenter({
 
   function upload(blob: Blob) {
     setError(null);
-    if (!consent) {
-      setError("Zaznacz zgodę na porównanie wizerunku.");
+    if (!shareAck) {
+      setError("Zaznacz, że rozumiesz, komu pokażemy zdjęcia.");
       return;
     }
     startTransition(async () => {
@@ -67,7 +75,8 @@ export function BookingVerificationRenter({
       // ID document and have it compared against itself — a guaranteed match.
       const formData = new FormData();
       formData.append("selfie", blob, "selfie.jpg");
-      formData.append("biometricConsent", "on");
+      formData.append("shareAck", "on");
+      if (biometric) formData.append("biometricConsent", "on");
       const result = await submitBookingVerificationSelfie(bookingId, formData);
       if (result?.error) {
         setError(result.error);
@@ -93,19 +102,27 @@ export function BookingVerificationRenter({
       <label className="flex items-start gap-2 text-xs">
         <input
           type="checkbox"
-          checked={consent}
-          onChange={(e) => setConsent(e.target.checked)}
+          checked={shareAck}
+          onChange={(e) => setShareAck(e.target.checked)}
           className="mt-0.5"
         />
-        <span className="space-y-1">
-          <span className="block">
-            Zgadzam się, aby osoba wydająca mi auto zobaczyła to selfie oraz zdjęcia mojego prawa
-            jazdy — po to, by potwierdzić, że to ja odbieram auto i że prawo jazdy jest ważne.
-            Dostęp kończy się w chwili potwierdzenia.
-          </span>
-          <span className="block">{BIOMETRIC_CONSENT_TEXT}</span>
+        <span>{BOOKING_SHARE_ACK_TEXT}</span>
+      </label>
+      <label className="flex items-start gap-2 text-xs">
+        <input
+          type="checkbox"
+          checked={biometric}
+          onChange={(e) => setBiometric(e.target.checked)}
+          className="mt-0.5"
+        />
+        <span>
+          {BOOKING_BIOMETRIC_CONSENT_TEXT}{" "}
+          <a href="/polityka-prywatnosci" target="_blank" className="underline">
+            Polityka prywatności
+          </a>
         </span>
       </label>
+      <p className="text-xs text-muted-foreground">{BOOKING_SELFIE_RETENTION_NOTE}</p>
       {capturing ? (
         <SelfieCapture
           onConfirm={upload}
@@ -119,7 +136,7 @@ export function BookingVerificationRenter({
           type="button"
           size="sm"
           onClick={() => setCapturing(true)}
-          disabled={isPending || !consent}
+          disabled={isPending || !shareAck}
         >
           {isPending ? "Wysyłam…" : "Zrób selfie"}
         </Button>

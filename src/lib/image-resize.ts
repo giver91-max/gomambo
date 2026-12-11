@@ -22,9 +22,10 @@ const WEB_SAFE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/
 
 export function computeResizedDimensions(
   width: number,
-  height: number
+  height: number,
+  maxDimension: number = MAX_IMAGE_DIMENSION
 ): { width: number; height: number } {
-  const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(width, height));
+  const scale = Math.min(1, maxDimension / Math.max(width, height));
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
 }
 
@@ -33,7 +34,12 @@ export function isHeicFile(file: File): boolean {
   return /^image\/hei[cf]/i.test(file.type) || /\.(heic|heif)$/i.test(file.name);
 }
 
+/**
+ * A photo the app can take. SVG is not one: it is markup, not pixels — in a
+ * public bucket it could carry a script — and no bucket accepts it (0054).
+ */
 export function isImageFile(file: File): boolean {
+  if (file.type === "image/svg+xml") return false;
   return file.type.startsWith("image/") || isHeicFile(file);
 }
 
@@ -113,7 +119,15 @@ export async function checkPhotoFile(file: File): Promise<string | null> {
   }
 }
 
-export async function resizeImageForUpload(file: File): Promise<File> {
+/**
+ * Downscaled to `maxDimension` on the longer side and re-encoded as a JPEG,
+ * unless the original is already a web-safe format and smaller. What comes
+ * out is always JPEG/PNG/WebP/GIF — the types the photo buckets accept.
+ */
+export async function resizeImageForUpload(
+  file: File,
+  maxDimension: number = MAX_IMAGE_DIMENSION
+): Promise<File> {
   if ((!file.type.startsWith("image/") && !isHeicFile(file)) || file.type === "image/svg+xml") {
     return file;
   }
@@ -121,7 +135,7 @@ export async function resizeImageForUpload(file: File): Promise<File> {
 
   const decoded = await decodeImage(file);
   try {
-    const { width, height } = computeResizedDimensions(decoded.width, decoded.height);
+    const { width, height } = computeResizedDimensions(decoded.width, decoded.height, maxDimension);
 
     const canvas = document.createElement("canvas");
     canvas.width = width;
@@ -154,26 +168,32 @@ export async function resizeImageForUpload(file: File): Promise<File> {
 }
 
 /**
- * A policy scan or photo as it will be uploaded. A PDF goes as it is. A
- * photo goes as taken unless it is bigger than `maxBytes` or in a format
- * other browsers cannot show (HEIC) — then it is re-encoded as a JPEG of at
- * most 1920 px, which still reads well for an A4 page. A phone photo of the
- * policy used to be refused for being over the limit; now it is shrunk.
+ * A document (policy, company papers) as it will be uploaded: ALWAYS a PDF or
+ * a JPEG/PNG/WebP/GIF, the types the document buckets accept (0054). A PDF
+ * goes as it is, typed as a PDF even when only its name said so (the browser
+ * would otherwise send application/octet-stream). A photo goes as taken when
+ * it is web-safe and within `maxBytes`; anything else — HEIC, TIFF, BMP,
+ * AVIF, or a photo over the limit — is re-encoded as a JPEG of at most
+ * 1920 px, which still reads well for an A4 page.
  */
 export async function prepareDocumentFile(
   file: File,
-  maxBytes: number
+  maxBytes: number,
+  notADocumentMessage = "Polisa musi być zdjęciem albo PDF-em."
 ): Promise<{ file: File; error?: undefined } | { file?: undefined; error: string }> {
   const maxMb = Math.round(maxBytes / (1024 * 1024));
   const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
   if (isPdf) {
-    return file.size > maxBytes ? { error: `Plik „${file.name}” przekracza ${maxMb} MB.` } : { file };
+    if (file.size > maxBytes) return { error: `Plik „${file.name}” przekracza ${maxMb} MB.` };
+    return {
+      file: file.type === "application/pdf" ? file : new File([file], file.name, { type: "application/pdf" }),
+    };
   }
-  if (!isImageFile(file)) return { error: "Polisa musi być zdjęciem albo PDF-em." };
+  if (!isImageFile(file)) return { error: notADocumentMessage };
   if (file.size > MAX_SOURCE_IMAGE_BYTES) {
     return { error: `Zdjęcie „${file.name}” ma ponad ${MAX_SOURCE_IMAGE_MB} MB — wybierz mniejsze.` };
   }
-  if (!isHeicFile(file) && file.size <= maxBytes) return { file };
+  if (WEB_SAFE_TYPES.has(file.type) && file.size <= maxBytes) return { file };
   try {
     const resized = await resizeImageForUpload(file);
     return resized.size > maxBytes

@@ -13,7 +13,7 @@ export default async function AdminBookingVerificationsPage() {
     .from("booking_verifications")
     .select(
       `booking_id, status, face_match_result, face_match_score,
-       requested_at, submitted_at, selfie_path,
+       requested_at, submitted_at, selfie_path, selfie_purged_at, biometric_consent_at,
        booking_verification_notes(reason),
        bookings!inner(start_date, end_date, status, renter_id,
                       cars(brand, model, year, city),
@@ -41,6 +41,8 @@ export default async function AdminBookingVerificationsPage() {
     requested_at: string;
     submitted_at: string | null;
     selfie_path: string | null;
+    selfie_purged_at: string | null;
+    biometric_consent_at: string | null;
     bookings: {
       start_date: string;
       end_date: string;
@@ -105,12 +107,22 @@ export default async function AdminBookingVerificationsPage() {
               <Card key={row.booking_id}>
                 <CardHeader className="flex flex-row items-start justify-between space-y-0">
                   <CardTitle className="text-base">{label}</CardTitle>
-                  <Badge variant={row.face_match_result === "match" ? "default" : "destructive"}>
+                  <Badge
+                    variant={
+                      row.face_match_result === "match"
+                        ? "default"
+                        : row.face_match_result === "not_run"
+                          ? "secondary"
+                          : "destructive"
+                    }
+                  >
                     {row.face_match_result === "match"
                       ? "Automat: zgodne"
                       : row.face_match_result === "no_match"
                         ? "Automat: niezgodne"
-                        : "Automat: brak wyniku"}
+                        : row.face_match_result === "not_run"
+                          ? "Automat: nie porównywano (brak zgody)"
+                          : "Automat: brak wyniku"}
                     {row.face_match_score !== null ? ` (${Number(row.face_match_score).toFixed(0)}%)` : ""}
                   </Badge>
                 </CardHeader>
@@ -161,7 +173,13 @@ export default async function AdminBookingVerificationsPage() {
                       </figure>
                     )}
                   </div>
-                  {!selfieUrl && <p className="text-xs">Najemca nie przesłał jeszcze selfie.</p>}
+                  {!selfieUrl && (
+                    <p className="text-xs">
+                      {row.selfie_purged_at
+                        ? "Selfie usunięte po upływie okresu przechowywania albo po wycofaniu zgody."
+                        : "Najemca nie przesłał jeszcze selfie."}
+                    </p>
+                  )}
                   <ResolveVerificationButton
                     bookingId={row.booking_id}
                     overdue={row.status === "escalated"}

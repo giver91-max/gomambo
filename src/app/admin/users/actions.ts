@@ -7,6 +7,7 @@ import { checkAdmin, requireAdmin } from "@/lib/admin-guard";
 import { mfaChallengeHref } from "@/lib/admin-mfa";
 import { getOrCreateAdminConversation } from "@/lib/admin-chat";
 import { purgeUserDataAndDeleteAccount } from "@/lib/delete-account";
+import { withdrawBiometricConsent } from "@/lib/biometric-consent";
 
 export async function startConversationWithUser(userId: string) {
   // A form action with no result to show: a non-admin is redirected away.
@@ -41,6 +42,21 @@ export async function deleteUserAccount(userId: string): Promise<{ error: string
 
   revalidatePath("/admin/users");
   redirect("/admin/users");
+}
+
+// Withdraws someone's biometric consent on their e-mailed request — the same
+// thing their own profile button does (lib/biometric-consent.ts), confirmed
+// to them by e-mail.
+export async function withdrawBiometricConsentAsAdmin(
+  userId: string
+): Promise<{ error: string | null }> {
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+
+  const result = await withdrawBiometricConsent(createAdminClient(), userId, "admin_on_request");
+  revalidatePath(`/admin/users/${userId}`);
+  revalidatePath("/admin/verifications");
+  return result;
 }
 
 // Percent in the form (0–100), fraction in the DB. An empty rate removes the
