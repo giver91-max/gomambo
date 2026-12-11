@@ -25,10 +25,12 @@ import {
   requestDepositIfDue,
   resolveProcessingDeposit,
 } from "@/lib/deposit-service";
-import type { BookingDeposit, BookingStatus } from "@/types/database";
+import type { BookingDeposit, BookingStatus, PaymentStatus } from "@/types/database";
 import { formatZl } from "@/lib/deposit";
 import { escapeHtml } from "@/lib/html";
 import { PARTNER_EXTENSION_REFUSAL } from "@/lib/partner";
+import { maintenanceBlocksBooking, maintenanceBlocksSettlement } from "@/lib/maintenance";
+import { getOwnerPayoutAccount } from "@/lib/owner-payout";
 
 /**
  * What this booking costs, in the order of trust: the amounts locked on the
@@ -77,13 +79,18 @@ export async function createBookingCheckoutSession(
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
+  // The first payment of a rental is where money starts to move; during
+  // maintenance only admins and maintenance_bypass accounts get here
+  // (src/lib/maintenance.ts).
+  const maintenanceBlock = await maintenanceBlocksBooking(supabase, user.id);
+  if (maintenanceBlock) return { error: maintenanceBlock };
+
   const { data: booking } = await supabase
     .from("bookings")
     .select(
       `id, owner_id, renter_id, status, payment_status, start_date, end_date,
        stripe_checkout_session_id, total_price, platform_fee_amount,
-       cars(brand, model, price_per_day, price_per_month,
-            owner:profiles!cars_owner_id_fkey(stripe_connect_account_id, stripe_connect_onboarded))`
+       cars(brand, model, price_per_day, price_per_month)`
     )
     .eq("id", bookingId)
     .single();
@@ -103,10 +110,12 @@ export async function createBookingCheckoutSession(
     model: string;
     price_per_day: number;
     price_per_month: number | null;
-    owner: { stripe_connect_account_id: string | null; stripe_connect_onboarded: boolean } | null;
   } | null;
 
-  if (!car?.owner?.stripe_connect_account_id || !car.owner.stripe_connect_onboarded) {
+  // Service role: since 0054 a renter's session cannot read the owner's
+  // profile row, and the payout account must never reach the browser.
+  const ownerPayout = await getOwnerPayoutAccount(createAdminClient(), booking.owner_id);
+  if (!car || !ownerPayout?.stripe_connect_account_id || !ownerPayout.stripe_connect_onboarded) {
     // "Spróbuj później" was a false promise: nothing about waiting fixes
     // this, so the renter had no way forward at all and no idea why.
     return {
@@ -169,7 +178,7 @@ export async function createBookingCheckoutSession(
   // a price the owner changed afterwards. Older bookings predate the lock
   // and still have to be priced from the listing.
   const { commission: platformFee, gross } = await resolveBookingAmounts(booking, car, bookingId);
-  const ownerAccountId = car.owner.stripe_connect_account_id;
+  const ownerAccountId = ownerPayout.stripe_connect_account_id;
   const renterEmail = user.email ?? "";
 
   // The deposit is not part of this payment any more: it is paid on its own,
@@ -233,6 +242,9 @@ export async function declareBankTransfer(bookingId: string): Promise<{ error: s
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
+
+  const maintenanceBlock = await maintenanceBlocksBooking(supabase, user.id);
+  if (maintenanceBlock) return { error: maintenanceBlock };
 
   const { data: booking } = await supabase
     .from("bookings")
@@ -366,12 +378,16 @@ export async function payDeposit(bookingId: string): Promise<{ error: string | n
 
   const { data: booking } = await supabase
     .from("bookings")
-    .select("id, renter_id, status, end_date, cars(brand, model, year)")
+    .select("id, renter_id, status, payment_status, end_date, cars(brand, model, year)")
     .eq("id", bookingId)
     .single();
   if (!booking || booking.renter_id !== user.id) {
     return { error: "Nie masz dostępu do tej rezerwacji." };
   }
+  // A deposit is only ever asked for on a paid rental; it is settled even
+  // during maintenance so a renter is never kept from paying it.
+  const maintenanceBlock = await maintenanceBlocksSettlement(supabase, user.id, booking.payment_status);
+  if (maintenanceBlock) return { error: maintenanceBlock };
   if (booking.status !== "accepted") {
     return { error: "Ta rezerwacja nie jest już aktywna." };
   }
@@ -480,7 +496,7 @@ export async function declareExtraChargeBankTransfer(
   const { data: extraCharge } = await supabase
     .from("booking_extra_charges")
     .select(
-      "id, booking_id, amount_pln, reason, status, stripe_checkout_session_id, bookings(renter_id, status)"
+      "id, booking_id, amount_pln, reason, status, stripe_checkout_session_id, bookings(renter_id, status, payment_status)"
     )
     .eq("id", extraChargeId)
     .single();
@@ -488,10 +504,13 @@ export async function declareExtraChargeBankTransfer(
   const chargeBooking = extraCharge?.bookings as unknown as {
     renter_id: string;
     status: BookingStatus;
+    payment_status: PaymentStatus;
   } | null;
   if (!extraCharge || chargeBooking?.renter_id !== user.id) {
     return { error: "Nie masz dostępu do tego zgłoszenia." };
   }
+  const maintenanceBlock = await maintenanceBlocksSettlement(supabase, user.id, chargeBooking.payment_status);
+  if (maintenanceBlock) return { error: maintenanceBlock };
   if (extraCharge.status !== "requested") {
     return { error: "Ta dopłata została już opłacona lub anulowana." };
   }
@@ -591,12 +610,16 @@ export async function requestBookingExtension(
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
+  // An extension is new days of rental, so it waits out maintenance like the
+  // first payment does.
+  const maintenanceBlock = await maintenanceBlocksBooking(supabase, user.id);
+  if (maintenanceBlock) return { error: maintenanceBlock };
+
   const { data: booking } = await supabase
     .from("bookings")
     .select(
       `id, car_id, owner_id, renter_id, status, payment_status, start_date, end_date, total_price,
-       cars(brand, model, price_per_day, price_per_month,
-            owner:profiles!cars_owner_id_fkey(stripe_connect_account_id, stripe_connect_onboarded))`
+       cars(brand, model, price_per_day, price_per_month)`
     )
     .eq("id", bookingId)
     .single();
@@ -657,10 +680,11 @@ export async function requestBookingExtension(
     model: string;
     price_per_day: number;
     price_per_month: number | null;
-    owner: { stripe_connect_account_id: string | null; stripe_connect_onboarded: boolean } | null;
   } | null;
 
-  if (!car?.owner?.stripe_connect_account_id || !car.owner.stripe_connect_onboarded) {
+  // Service role, as in createBookingCheckoutSession.
+  const ownerPayout = await getOwnerPayoutAccount(createAdminClient(), booking.owner_id);
+  if (!car || !ownerPayout?.stripe_connect_account_id || !ownerPayout.stripe_connect_onboarded) {
     return { error: "Właściciel nie ukończył konfiguracji wypłat. Spróbuj ponownie później." };
   }
 
@@ -769,7 +793,7 @@ export async function requestBookingExtension(
 
   const checkoutResult = await createRentalCheckoutSession({
     bookingId,
-    ownerStripeAccountId: car.owner.stripe_connect_account_id,
+    ownerStripeAccountId: ownerPayout.stripe_connect_account_id,
     totalPricePln: additionalGross,
     platformFeePln: platformFee,
     description: `Przedłużenie wynajmu: ${car.brand} ${car.model}`,
@@ -811,8 +835,7 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
     .from("booking_extra_charges")
     .select(
       `id, booking_id, amount_pln, reason, status, stripe_checkout_session_id,
-       bookings(renter_id, owner_id,
-         cars(brand, model, owner:profiles!cars_owner_id_fkey(stripe_connect_account_id, stripe_connect_onboarded)))`
+       bookings(renter_id, owner_id, payment_status, cars(brand, model))`
     )
     .eq("id", extraChargeId)
     .single();
@@ -820,20 +843,21 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
   const booking = extraCharge?.bookings as unknown as {
     renter_id: string;
     owner_id: string;
-    cars: {
-      brand: string;
-      model: string;
-      owner: { stripe_connect_account_id: string | null; stripe_connect_onboarded: boolean } | null;
-    } | null;
+    payment_status: PaymentStatus;
+    cars: { brand: string; model: string } | null;
   } | null;
 
   if (!extraCharge || !booking || booking.renter_id !== user.id) {
     return { error: "Nie masz dostępu do tego zgłoszenia." };
   }
+  const maintenanceBlock = await maintenanceBlocksSettlement(supabase, user.id, booking.payment_status);
+  if (maintenanceBlock) return { error: maintenanceBlock };
   if (extraCharge.status !== "requested") {
     return { error: "Ta dopłata została już opłacona lub anulowana." };
   }
-  if (!booking.cars?.owner?.stripe_connect_account_id || !booking.cars.owner.stripe_connect_onboarded) {
+  // Service role, as in createBookingCheckoutSession.
+  const ownerPayout = await getOwnerPayoutAccount(createAdminClient(), booking.owner_id);
+  if (!booking.cars || !ownerPayout?.stripe_connect_account_id || !ownerPayout.stripe_connect_onboarded) {
     return { error: "Konfiguracja wypłat właściciela nie jest jeszcze ukończona." };
   }
 
@@ -879,7 +903,7 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
   const checkoutResult = await createExtraChargeCheckoutSession({
     bookingId: extraCharge.booking_id,
     extraChargeId: extraCharge.id,
-    ownerStripeAccountId: booking.cars.owner.stripe_connect_account_id,
+    ownerStripeAccountId: ownerPayout.stripe_connect_account_id,
     amountPln: Number(extraCharge.amount_pln),
     description: `Dodatkowa opłata: ${booking.cars.brand} ${booking.cars.model}`,
     renterEmail: user.email ?? "",

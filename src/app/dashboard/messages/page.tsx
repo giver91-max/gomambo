@@ -16,8 +16,8 @@ export default async function MessagesPage() {
       .select(
         `id, owner_id, renter_id, created_at,
          cars(brand, model),
-         owner:profiles!conversations_owner_id_fkey(full_name),
-         renter:profiles!conversations_renter_id_fkey(full_name),
+         owner:profile_cards!conversations_owner_id_fkey(full_name),
+         renter:profile_cards!conversations_renter_id_fkey(full_name),
          messages(id, body, sender_id, created_at, read_at, deleted_at)`
       )
       .or(`owner_id.eq.${user!.id},renter_id.eq.${user!.id}`),

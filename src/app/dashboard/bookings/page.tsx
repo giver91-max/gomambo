@@ -46,7 +46,7 @@ export default async function OwnerBookingsPage() {
        pickup_odometer_km, pickup_fuel_level, return_odometer_km, return_fuel_level,
        payment_status, total_price, platform_fee_amount, deposit_amount, deposit_fee_amount,
        cars(id, brand, model, security_deposit_amount), renter_id,
-       renter:profiles!bookings_renter_id_fkey(full_name)`
+       renter:profile_cards!bookings_renter_id_fkey(full_name)`
     )
     .eq("owner_id", user!.id)
     .order("created_at", { ascending: false });

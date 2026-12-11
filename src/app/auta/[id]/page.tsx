@@ -185,7 +185,7 @@ export default async function CarDetailPage({
   // about their renters, which also carry this car's car_id.
   const { data: rawReviews } = await supabase
     .from("reviews")
-    .select("id, rating, comment, created_at, reviewer:profiles!reviews_reviewer_id_fkey(full_name)")
+    .select("id, rating, comment, created_at, reviewer:profile_cards!reviews_reviewer_id_fkey(full_name)")
     .eq("reviewee_id", car.owner_id)
     .is("deleted_at", null)
     .order("created_at", { ascending: false });
@@ -201,7 +201,7 @@ export default async function CarDetailPage({
     reviews.length > 0 ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length : null;
 
   const [{ data: ownerProfile }, { data: ownerVerification }] = await Promise.all([
-    supabase.from("profiles").select("full_name, avatar_path").eq("id", car.owner_id).single(),
+    supabase.from("profile_cards").select("full_name, avatar_path").eq("id", car.owner_id).single(),
     supabase
       .from("identity_verifications")
       .select("status")

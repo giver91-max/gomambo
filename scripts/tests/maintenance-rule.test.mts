@@ -70,14 +70,21 @@ test("messages are gender-neutral Polish", () => {
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 /**
- * The actions behind the gate. The rest of src/app/dashboard/rentals/payment-actions.ts
- * (createBookingCheckoutSession, declareBankTransfer, requestBookingExtension,
- * payDeposit, declareExtraChargeBankTransfer, payExtraCharge) joins this list
- * together with its gate.
+ * The actions behind the gate: everything that starts a rental, a payment of
+ * new rental days, or a payment that settles one. maintenanceBlocksBooking
+ * where money starts to move for a trip; maintenanceBlocksSettlement where it
+ * settles a rental that may already be paid (deposit, extra charges).
  */
+const PAYMENT_ACTIONS = "src/app/dashboard/rentals/payment-actions.ts";
 const GATED_ACTIONS: { file: string; fn: string; gate: "maintenanceBlocksBooking" | "maintenanceBlocksSettlement" }[] = [
   { file: "src/app/auta/[id]/inquiry-actions.ts", fn: "sendInquiry", gate: "maintenanceBlocksBooking" },
   { file: "src/app/dashboard/bookings/actions.ts", fn: "requestExtraCharge", gate: "maintenanceBlocksSettlement" },
+  { file: PAYMENT_ACTIONS, fn: "createBookingCheckoutSession", gate: "maintenanceBlocksBooking" },
+  { file: PAYMENT_ACTIONS, fn: "declareBankTransfer", gate: "maintenanceBlocksBooking" },
+  { file: PAYMENT_ACTIONS, fn: "requestBookingExtension", gate: "maintenanceBlocksBooking" },
+  { file: PAYMENT_ACTIONS, fn: "payDeposit", gate: "maintenanceBlocksSettlement" },
+  { file: PAYMENT_ACTIONS, fn: "declareExtraChargeBankTransfer", gate: "maintenanceBlocksSettlement" },
+  { file: PAYMENT_ACTIONS, fn: "payExtraCharge", gate: "maintenanceBlocksSettlement" },
 ];
 
 /** What a gated action must not reach before asking the gate. */
@@ -118,6 +125,16 @@ for (const { file, fn, gate } of GATED_ACTIONS) {
     }
   });
 }
+
+test("every renter payment action is on the gated list, each with one gate", () => {
+  const source = readFileSync(join(ROOT, PAYMENT_ACTIONS), "utf8");
+  const exported = [...source.matchAll(/export\s+async\s+function\s+(\w+)/g)].map((m) => m[1]).sort();
+  const gated = GATED_ACTIONS.filter((a) => a.file === PAYMENT_ACTIONS)
+    .map((a) => a.fn)
+    .sort();
+  assert.deepEqual(exported, gated, "a new payment action needs its maintenance gate (and a line in GATED_ACTIONS)");
+  assert.equal(source.match(/await maintenanceBlocks(Booking|Settlement)\(supabase, user\.id/g)?.length, 6);
+});
 
 test("migration 0054 raises the same text and lets an admin through is_admin() only", (t) => {
   const dir = join(ROOT, "supabase/migrations");

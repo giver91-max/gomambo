@@ -190,7 +190,7 @@ export default async function AutaPage({
   const ownerNameById = new Map<string, string>();
   if (ownerIds.length > 0) {
     const [{ data: ownerProfiles }, { data: ownerReviews }] = await Promise.all([
-      supabase.from("profiles").select("id, full_name").in("id", ownerIds),
+      supabase.from("profile_cards").select("id, full_name").in("id", ownerIds),
       supabase
         .from("reviews")
         .select("reviewee_id, rating")

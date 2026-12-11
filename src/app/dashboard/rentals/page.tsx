@@ -57,7 +57,7 @@ export default async function RentalHistoryPage() {
        payment_status, payment_method, total_price, deposit_amount, deposit_fee_amount,
        cars(id, brand, model, city, partner_id, cancellation_policy, security_deposit_amount,
             mileage_limit_km, mileage_overage_fee_per_km,
-            partners(trade_name), owner:profiles!cars_owner_id_fkey(full_name))`
+            partners(trade_name), owner:profile_cards!cars_owner_id_fkey(full_name))`
     )
     .eq("renter_id", user!.id)
     .order("created_at", { ascending: false });
