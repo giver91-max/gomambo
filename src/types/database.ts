@@ -80,6 +80,16 @@ export type Profile = {
   created_at: string;
 };
 
+// What a user session may read about SOMEONE ELSE (0054): name and avatar of
+// yourself and of the people you share a booking or a conversation with;
+// admins see everyone. Phone, payout account, role and settings live only in
+// profiles, which answers a session with its own row.
+export type ProfileCard = {
+  id: string;
+  full_name: string;
+  avatar_path: string | null;
+};
+
 // Per-owner platform commission override (fleet promo). Fraction 0–1,
 // strictly < 1; no row = platform default (see src/lib/commission.ts).
 export type OwnerCommissionOverride = {
@@ -141,6 +151,10 @@ export type Car = {
   updated_at: string;
 };
 
+/** Where the owner made the rental-right statement (0054): the add-a-car
+ *  form, the edit form, or the confirm step for a car GoMambo prepared. */
+export type RentalRightSource = "owner_new_car" | "owner_edit" | "owner_confirm";
+
 // Kept off public.cars on purpose: an approved listing is world-readable and
 // RLS filters rows, never columns, so anything here would otherwise be served
 // to anonymous REST clients along with the price (migration 0037).
@@ -152,8 +166,12 @@ export type CarPrivate = {
   insurance_valid_until: string | null;
   /** Last day of the current technical inspection (0051). */
   inspection_valid_until: string | null;
-  /** When the lister declared they may rent the car out (owner or lessor's consent). */
+  /** When the OWNER declared they may rent the car out (0051); never made by an admin for them (0054). */
   rental_right_confirmed_at: string | null;
+  /** The account that made the statement (0054); NULL for statements recorded before 0054. */
+  rental_right_confirmed_by: string | null;
+  /** Where the owner made it (0054). */
+  rental_right_source: RentalRightSource | null;
   /** Day the daily job last reminded the owner about these dates. */
   documents_reminded_on: string | null;
   updated_at: string;
@@ -407,7 +425,9 @@ export type AdminNotification = {
     | "deposit_transfer_failed"
     | "deposit_overdue"
     | "deposit_objection"
-    | "payment_disputed";
+    | "payment_disputed"
+    // A report of illegal content (DSA art. 16) waiting in /admin/naruszenia (0054).
+    | "content_reported";
   body: string;
   link: string | null;
   created_at: string;
@@ -421,7 +441,9 @@ export type Referral = {
   created_at: string;
 };
 
-export type IdentityVerificationStatus = "pending" | "approved" | "rejected";
+// 'withdrawn' (0054): the biometric consent was withdrawn, the selfie and the
+// comparison result are gone, and the identity has to be verified again.
+export type IdentityVerificationStatus = "pending" | "approved" | "rejected" | "withdrawn";
 export type FaceMatchResult = "not_run" | "match" | "no_match" | "error";
 export type VerificationMethod = "manual" | "phone_handoff";
 
@@ -451,14 +473,63 @@ export type IdentityVerification = {
   face_match_score: number | null;
   face_match_result: FaceMatchResult;
   verification_method: VerificationMethod;
+  /** Biometric consent for the CURRENT photos (per submission since 0054).
+   *  Null = submitted without consent: a human reviews it, Rekognition is
+   *  never called. */
   biometric_consent_at: string | null;
   /** Which consent wording was accepted (0051); see src/lib/terms.ts. */
   biometric_consent_version: string | null;
+  /** When the user withdrew the consent given for the current photos (0054).
+   *  Cleared by a new submission. */
+  biometric_consent_withdrawn_at: string | null;
+  /** When the current approved/rejected decision was reached (0054). Stamped
+   *  by a trigger, never trusted from the caller; null while pending or
+   *  withdrawn. The selfie is deleted SELFIE_RETENTION_DAYS after it. */
+  decided_at: string | null;
+  /** When the selfie was deleted, by retention or withdrawal (0054). Cleared
+   *  by a new submission. */
+  selfie_purged_at: string | null;
   /** When the admins were last alerted about this verification (0046). */
   admin_alerted_at: string | null;
   auto_review: AutoReview | null;
   created_at: string;
   updated_at: string;
+};
+
+// Every attempt that is about to call Amazon Rekognition, recorded BEFORE the
+// call so the limits in src/lib/identity-check-limits.ts can count refusals
+// too (0054). Service role only; RLS on, no policies.
+export type IdentityCheckKind = "desktop_submit" | "phone_photo" | "phone_finalize" | "booking_selfie";
+
+export type IdentityCheckAttempt = {
+  id: string;
+  user_id: string;
+  kind: IdentityCheckKind;
+  /** The phone session; set exactly for phone_photo and phone_finalize. */
+  handoff_id: string | null;
+  created_at: string;
+};
+
+// History of biometric consents and withdrawals, the proof required by
+// art. 7(1) GDPR (0054). Written only by the service role; a user reads
+// their own rows, the admin all of them.
+export type ConsentEventContext =
+  | "identity_desktop"
+  | "identity_phone"
+  | "booking_pickup"
+  | "profile"
+  | "admin_on_request";
+
+export type ConsentEvent = {
+  id: string;
+  user_id: string;
+  kind: "biometric";
+  action: "granted" | "withdrawn";
+  /** Consent wording version (src/lib/terms.ts); null when unknown. */
+  version: string | null;
+  context: ConsentEventContext;
+  booking_id: string | null;
+  created_at: string;
 };
 
 export type HandoffStatus =
@@ -490,6 +561,9 @@ export type IdentityVerificationHandoff = {
   document_back_uploaded_at: string | null;
   selfie_uploaded_at: string | null;
   result_identity_verification_id: string | null;
+  /** Whether the face comparison was consented to on the phone (0054).
+   *  false: no Rekognition call at all, a human reviews the photos. */
+  biometric_consent: boolean;
   created_at: string;
   updated_at: string;
 };
@@ -532,7 +606,11 @@ export type NotificationType =
   // carry car_approved / car_rejected with a /dashboard/firma link.
   | "partner_approved"
   | "partner_changes_requested"
-  | "partner_status_changed";
+  | "partner_status_changed"
+  // The statement of reasons for a moderation decision (DSA art. 17, 0054):
+  // a listing taken out of the catalogue or deleted, a review hidden.
+  | "car_unpublished"
+  | "review_hidden";
 
 export type DamageReportStatus = "open" | "resolved";
 
@@ -573,6 +651,12 @@ export type BookingVerification = {
   decided_by: string | null;
   escalated_at: string | null;
   reminder_sent_at: string | null;
+  /** Consent to compare THIS selfie automatically (0054); null = the owner
+   *  compares the photos alone, Rekognition is not called. */
+  biometric_consent_at: string | null;
+  biometric_consent_version: string | null;
+  /** When the selfie was deleted, by retention or withdrawal (0054). */
+  selfie_purged_at: string | null;
 };
 
 // Separate table, not a column: the verification row is readable by both
@@ -672,6 +756,15 @@ export type Database = {
             referencedRelation: "profiles";
             referencedColumns: ["id"];
           },
+          // The same key seen through the profile_cards view (0054), so a
+          // nested owner:profile_cards!cars_owner_id_fkey(...) embed types.
+          {
+            foreignKeyName: "cars_owner_id_fkey";
+            columns: ["owner_id"];
+            isOneToOne: false;
+            referencedRelation: "profile_cards";
+            referencedColumns: ["id"];
+          },
           {
             foreignKeyName: "cars_partner_id_fkey";
             columns: ["partner_id"];
@@ -743,6 +836,13 @@ export type Database = {
             columns: ["car_id"];
             isOneToOne: true;
             referencedRelation: "cars";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "car_private_rental_right_confirmed_by_fkey";
+            columns: ["rental_right_confirmed_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
             referencedColumns: ["id"];
           },
         ];
@@ -1099,6 +1199,53 @@ export type Database = {
           },
         ];
       };
+      identity_check_attempts: {
+        Row: IdentityCheckAttempt;
+        Insert: Partial<IdentityCheckAttempt> & { user_id: string; kind: IdentityCheckKind };
+        Update: Partial<IdentityCheckAttempt>;
+        Relationships: [
+          {
+            foreignKeyName: "identity_check_attempts_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "identity_check_attempts_handoff_id_fkey";
+            columns: ["handoff_id"];
+            isOneToOne: false;
+            referencedRelation: "identity_verification_handoffs";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      consent_events: {
+        Row: ConsentEvent;
+        Insert: Partial<ConsentEvent> & {
+          user_id: string;
+          kind: ConsentEvent["kind"];
+          action: ConsentEvent["action"];
+          context: ConsentEventContext;
+        };
+        Update: Partial<ConsentEvent>;
+        Relationships: [
+          {
+            foreignKeyName: "consent_events_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "consent_events_booking_id_fkey";
+            columns: ["booking_id"];
+            isOneToOne: false;
+            referencedRelation: "bookings";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       content_reports: {
         Row: ContentReport;
         Insert: Partial<ContentReport> & {
@@ -1148,8 +1295,21 @@ export type Database = {
         ];
       };
     };
-    Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Views: {
+      // Read-only (0054): SELECT is the only privilege granted on it.
+      profile_cards: {
+        Row: ProfileCard;
+        Relationships: [];
+      };
+    };
+    Functions: {
+      // Files in id-documents nothing points at any more (0054). Callable by
+      // the service role only; used by the daily selfie-retention step.
+      id_document_orphans: {
+        Args: { min_age?: string };
+        Returns: { name: string }[];
+      };
+    };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;
   };

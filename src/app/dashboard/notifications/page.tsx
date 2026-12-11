@@ -29,6 +29,7 @@ const systemTypeLabel: Record<AdminNotification["type"], string> = {
   deposit_overdue: "Kaucja: przekroczony termin",
   deposit_objection: "Sprzeciw wobec zatrzymania kaucji",
   payment_disputed: "Reklamacja płatności w banku",
+  content_reported: "Zgłoszenie naruszenia (DSA)",
 };
 
 const personalTypeLabel: Record<Notification["type"], string> = {
@@ -59,6 +60,8 @@ const personalTypeLabel: Record<Notification["type"], string> = {
   partner_approved: "Wypożyczalnia zweryfikowana",
   partner_changes_requested: "Wypożyczalnia: prośba o poprawki",
   partner_status_changed: "Status wypożyczalni",
+  car_unpublished: "Ogłoszenie zdjęte z katalogu",
+  review_hidden: "Opinia ukryta",
 };
 
 // Before 0053 a decision about a rental company was filed under the car

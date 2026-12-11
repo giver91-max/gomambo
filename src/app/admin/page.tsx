@@ -32,6 +32,7 @@ const notificationTypeLabel: Record<AdminNotification["type"], string> = {
   deposit_overdue: "Kaucja: przekroczony termin",
   deposit_objection: "Sprzeciw wobec zatrzymania kaucji",
   payment_disputed: "Reklamacja płatności w banku",
+  content_reported: "Zgłoszenie naruszenia (DSA)",
 };
 
 // Read from the key's prefix on the server; the key itself is never sent.

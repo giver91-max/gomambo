@@ -84,5 +84,6 @@ export const OWNER_VERIFICATION_LABELS: Record<IdentityVerificationStatus | "non
   approved: "zweryfikowana",
   pending: "czeka na sprawdzenie",
   rejected: "odrzucona",
+  withdrawn: "do powtórzenia — wycofana zgoda biometryczna",
   none: "brak — nie przesłano dokumentu",
 };

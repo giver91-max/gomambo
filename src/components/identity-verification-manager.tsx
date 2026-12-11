@@ -39,12 +39,14 @@ const statusLabel: Record<IdentityVerificationStatus, string> = {
   pending: "Oczekuje na weryfikację",
   approved: "Zweryfikowano",
   rejected: "Odrzucono",
+  withdrawn: "Do ponownej weryfikacji",
 };
 
 const statusVariant: Record<IdentityVerificationStatus, "secondary" | "default" | "destructive"> = {
   pending: "secondary",
   approved: "default",
   rejected: "destructive",
+  withdrawn: "secondary",
 };
 
 // Shown when a request never got an answer (the connection dropped, or the
