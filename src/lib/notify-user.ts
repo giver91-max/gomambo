@@ -18,6 +18,7 @@ export async function notifyUser({
   body,
   link = "/dashboard",
   fallbackType,
+  alwaysEmail = false,
 }: {
   userId: string;
   type: NotificationType;
@@ -31,6 +32,11 @@ export async function notifyUser({
    * that adds the type, without the in-app entry being lost.
    */
   fallbackType?: NotificationType;
+  /**
+   * Statements of reasons for moderation decisions (DSA art. 17) must reach
+   * the person even when they have turned e-mail notifications off.
+   */
+  alwaysEmail?: boolean;
 }) {
   // Never throw: callers reach this AFTER money has already moved (refunds,
   // deposit releases), so a misconfigured service-role key must not turn a
@@ -68,7 +74,7 @@ export async function notifyUser({
     .eq("id", userId)
     .single();
 
-  if (profile?.notify_email !== false) {
+  if (alwaysEmail || profile?.notify_email !== false) {
     const { data: authUser } = await admin.auth.admin.getUserById(userId);
     const email = authUser?.user?.email;
     if (email) {

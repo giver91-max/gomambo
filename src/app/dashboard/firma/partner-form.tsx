@@ -96,6 +96,12 @@ export function PartnerForm({
               <Input id="krs" name="krs" defaultValue={initial.krs} inputMode="numeric" />
             </div>
           </div>
+          {!isNew && (
+            <p className="text-xs text-muted-foreground">
+              Zmiana pełnej nazwy, NIP, REGON albo KRS cofa firmę do weryfikacji GoMambo — do czasu
+              ponownego sprawdzenia odpisu z rejestru Wasze auta nie są widoczne w katalogu.
+            </p>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2">

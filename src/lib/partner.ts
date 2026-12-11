@@ -1,6 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, PartnerMemberRole, PartnerStatus } from "@/types/database";
+import { formatNipDuplicates } from "./partner-verification";
 
 export type PartnerContext = {
   partnerId: string;
@@ -96,3 +97,49 @@ export const PARTNER_STATUS_LABELS: Record<PartnerStatus, string> = {
  */
 export const PARTNER_EXTENSION_REFUSAL =
   "Przedłużenie najmu w wypożyczalni wymaga jej zgody. Napisz do wypożyczalni w wiadomościach albo wyślij nową prośbę o rezerwację na kolejne dni.";
+
+export type NipHolder = { partnerId: string; nip: string; tradeName: string; status: PartnerStatus };
+
+/**
+ * Every company filed under any of these NIPs (OWN-7). NIP is deliberately not
+ * unique — a re-registration or a second location is legitimate — so a repeat
+ * is a warning for the admin, not a constraint. null = the read failed; a
+ * caller deciding on activation must then refuse rather than assume there are
+ * no duplicates. Service-role client only (partner_private).
+ */
+export async function partnersByNip(
+  admin: SupabaseClient<Database>,
+  nips: string[]
+): Promise<NipHolder[] | null> {
+  const unique = Array.from(new Set(nips.filter(Boolean)));
+  if (unique.length === 0) return [];
+  const { data, error } = await admin
+    .from("partner_private")
+    .select("partner_id, nip, partners(trade_name, status)")
+    .in("nip", unique);
+  if (error) {
+    console.error("[partner] NIP lookup failed", error);
+    return null;
+  }
+  return (data ?? []).flatMap((row) => {
+    const p = row.partners as unknown as { trade_name: string; status: PartnerStatus } | null;
+    return p && row.nip
+      ? [{ partnerId: row.partner_id, nip: row.nip, tradeName: p.trade_name, status: p.status }]
+      : [];
+  });
+}
+
+/** The OTHER companies with this NIP, formatted for the admin, or null. */
+export function nipDuplicatesOf(
+  holders: NipHolder[],
+  nip: string | null | undefined,
+  partnerId: string
+): string | null {
+  if (!nip) return null;
+  const others = holders.filter((h) => h.nip === nip && h.partnerId !== partnerId);
+  return others.length
+    ? formatNipDuplicates(
+        others.map((h) => ({ tradeName: h.tradeName, statusLabel: PARTNER_STATUS_LABELS[h.status] }))
+      )
+    : null;
+}

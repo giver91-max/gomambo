@@ -595,6 +595,55 @@ export type Notification = {
   deleted_at: string | null;
 };
 
+// DSA art. 16: a report of illegal content or content against the Regulamin,
+// from anyone, with or without an account (0054). Written only by the server
+// with the service role, read only by the admin.
+export type ContentReportTargetType = "car" | "review" | "profile" | "partner" | "other";
+export type ContentReportStatus = "new" | "in_review" | "closed";
+export type ContentReportDecision = "removed" | "restricted" | "no_action";
+export type ContentReport = {
+  id: string;
+  target_type: ContentReportTargetType;
+  target_id: string | null;
+  target_label: string;
+  target_url: string | null;
+  target_snapshot: string | null;
+  target_owner_id: string | null;
+  category: string;
+  explanation: string;
+  reporter_id: string | null;
+  reporter_name: string | null;
+  reporter_email: string | null;
+  good_faith_confirmed: boolean;
+  status: ContentReportStatus;
+  decision: ContentReportDecision | null;
+  decision_reason: string | null;
+  admin_note: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  receipt_sent_at: string | null;
+  decision_sent_at: string | null;
+  created_at: string;
+};
+
+// DSA art. 17: the register of moderation decisions sent with a statement of
+// reasons (0054). decision / ground are the kinds and grounds of
+// src/lib/moderation-statement.ts. Written only by the service role.
+export type ModerationDecisionRow = {
+  id: string;
+  target_type: "car" | "review" | "identity_verification" | "partner" | "account";
+  target_id: string;
+  target_label: string;
+  affected_user_id: string | null;
+  decision: string;
+  ground: string;
+  facts: string;
+  automation: "human" | "human_assisted" | "automated";
+  content_report_id: string | null;
+  decided_by: string | null;
+  created_at: string;
+};
+
 export type Database = {
   public: {
     Tables: {
@@ -1046,6 +1095,40 @@ export type Database = {
             columns: ["result_identity_verification_id"];
             isOneToOne: false;
             referencedRelation: "identity_verifications";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      content_reports: {
+        Row: ContentReport;
+        Insert: Partial<ContentReport> & {
+          target_type: ContentReportTargetType;
+          target_label: string;
+          category: string;
+          explanation: string;
+          good_faith_confirmed: boolean;
+        };
+        Update: Partial<ContentReport>;
+        Relationships: [];
+      };
+      moderation_decisions: {
+        Row: ModerationDecisionRow;
+        Insert: Partial<ModerationDecisionRow> & {
+          target_type: ModerationDecisionRow["target_type"];
+          target_id: string;
+          target_label: string;
+          decision: string;
+          ground: string;
+          facts: string;
+          automation: ModerationDecisionRow["automation"];
+        };
+        Update: Partial<ModerationDecisionRow>;
+        Relationships: [
+          {
+            foreignKeyName: "moderation_decisions_content_report_id_fkey";
+            columns: ["content_report_id"];
+            isOneToOne: false;
+            referencedRelation: "content_reports";
             referencedColumns: ["id"];
           },
         ];

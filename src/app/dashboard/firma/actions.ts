@@ -6,7 +6,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, PartnerStatus } from "@/types/database";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getPartnerContext } from "@/lib/partner";
+import { getPartnerContext, nipDuplicatesOf, partnersByNip } from "@/lib/partner";
 import { sendNotificationEmail } from "@/lib/email";
 import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
@@ -125,6 +125,8 @@ export async function savePartner(_prev: State, formData: FormData): Promise<Sta
   let isNew = false;
 
   let identityChanged = false;
+  // The name customers see on every car of the company, before this save (N5).
+  let previousTradeName: string | null = null;
   // This save answers GoMambo's request for corrections (see below).
   let resubmitted = false;
   let answeredRequest: string | null = null;
@@ -159,6 +161,7 @@ export async function savePartner(_prev: State, formData: FormData): Promise<Sta
         .eq("id", partnerId)
         .maybeSingle(),
     ]);
+    previousTradeName = current?.trade_name ?? null;
     identityChanged =
       existing.status === "active" &&
       !!before &&
@@ -212,6 +215,11 @@ export async function savePartner(_prev: State, formData: FormData): Promise<Sta
       };
     }
 
+    // Service role on purpose: since 0054 members have no UPDATE policy on
+    // partners / partner_private, so a session client would silently update
+    // 0 rows. A changed legal name, NIP, REGON or KRS also clears the
+    // "checked" mark on the company's KRS/CEIDG/NIP documents
+    // (reset_partner_document_verification, 0054).
     const { error } = await admin
       .from("partners")
       .update({
@@ -255,6 +263,11 @@ export async function savePartner(_prev: State, formData: FormData): Promise<Sta
     }
   }
 
+  // Service role on purpose: since 0054 members have no UPDATE policy on
+  // partners / partner_private, so a session client would silently update 0
+  // rows. A changed legal name, NIP, REGON or KRS also clears the "checked"
+  // mark on the company's KRS/CEIDG/NIP documents
+  // (reset_partner_document_verification, 0054).
   const { error: privateError } = await admin.from("partner_private").upsert({
     partner_id: partnerId,
     legal_name: legalName,
@@ -301,27 +314,49 @@ export async function savePartner(_prev: State, formData: FormData): Promise<Sta
   // sync_partner_fleet_status trigger's job (0042) — it fires on the status
   // change above, atomically, whoever makes it.
 
-  if (isNew || identityChanged || resubmitted) {
+  // N5: the trade name is what the customer sees as "who rents you the car".
+  // Renaming a verified company keeps it active, but the admins are told, so
+  // a name that impersonates another company does not go unnoticed.
+  const renamed =
+    existing?.status === "active" &&
+    !identityChanged &&
+    previousTradeName !== null &&
+    previousTradeName !== tradeName;
+
+  if (isNew || identityChanged || resubmitted || renamed) {
+    // OWN-7: the same NIP under another company is worth a line in the alert
+    // whenever the company goes (back) into review. A failed lookup just
+    // leaves the line out — the admin panel checks again before activation.
+    const holders = isNew || identityChanged || resubmitted ? await partnersByNip(admin, [nip]) : [];
+    const duplicateNip = holders ? nipDuplicatesOf(holders, nip, partnerId) : null;
     await alertAdminsAboutPartner(admin, {
       queueBody: isNew
         ? `Nowa wypożyczalnia do weryfikacji: ${tradeName} (NIP ${nip}).`
         : identityChanged
           ? `Wypożyczalnia ${tradeName} zmieniła dane rejestrowe (NIP ${nip}) — wymaga ponownej weryfikacji.`
-          : `Wypożyczalnia ${tradeName} poprawiła dane firmy (NIP ${nip}) — wróciła do weryfikacji.`,
+          : resubmitted
+            ? `Wypożyczalnia ${tradeName} poprawiła dane firmy (NIP ${nip}) — wróciła do weryfikacji.`
+            : `Zweryfikowana wypożyczalnia zmieniła nazwę widoczną dla klientów: „${previousTradeName}” → „${tradeName}” (NIP ${nip}).`,
       subject: isNew
         ? `Nowa wypożyczalnia: ${tradeName}`
         : identityChanged
           ? `Zmiana danych rejestrowych: ${tradeName}`
-          : `Poprawki od wypożyczalni: ${tradeName}`,
+          : resubmitted
+            ? `Poprawki od wypożyczalni: ${tradeName}`
+            : `Zmiana nazwy wypożyczalni: ${tradeName}`,
       intro: isNew
         ? "Wypożyczalnia zgłosiła się do GoMambo i czeka na weryfikację."
         : identityChanged
-          ? "Zweryfikowana wypożyczalnia zmieniła dane rejestrowe — wróciła do kolejki weryfikacji, a jej auta zostały wstrzymane."
-          : "Wypożyczalnia poprawiła dane firmy po prośbie o poprawki i wróciła do kolejki weryfikacji — sprawdź je i zdecyduj.",
+          ? "Zweryfikowana wypożyczalnia zmieniła dane rejestrowe — wróciła do kolejki weryfikacji, a jej auta zostały wstrzymane. Przed ponowną weryfikacją porównaj nowe dane z odpisem z rejestru."
+          : resubmitted
+            ? "Wypożyczalnia poprawiła dane firmy po prośbie o poprawki i wróciła do kolejki weryfikacji — sprawdź je i zdecyduj."
+            : "Zweryfikowana wypożyczalnia zmieniła nazwę widoczną dla klientów. Firma pozostaje aktywna — sprawdź, czy nowa nazwa nie podszywa się pod inną firmę.",
       rows: [
         ["Nazwa", tradeName],
+        ["Poprzednia nazwa", previousTradeName !== tradeName ? previousTradeName : null],
         ["Firma", legalName],
         ["NIP", nip],
+        ["Ten sam NIP ma też", duplicateNip],
         ["Kontakt", contactEmail],
         ["Prośba GoMambo", answeredRequest],
       ],
@@ -336,8 +371,10 @@ export async function savePartner(_prev: State, formData: FormData): Promise<Sta
 
 /**
  * A registration document (KRS/CEIDG extract, insurance). Verification of it
- * is GoMambo's job — the insert policy forbids a member from filing a
- * document that already claims to be verified.
+ * is GoMambo's job — this insert never sets verified_at. Filed with the
+ * service role after the folder check below; since 0054 members cannot insert
+ * into partner_documents through the API at all, so this check and the admin
+ * alert cannot be skipped.
  */
 export async function addPartnerDocument(
   kind: string,

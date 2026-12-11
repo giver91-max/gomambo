@@ -4,7 +4,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { BackButton } from "@/components/back-button";
 import { buttonVariants } from "@/components/ui/button";
-import { PARTNER_STATUS_LABELS } from "@/lib/partner";
+import { PARTNER_STATUS_LABELS, partnersByNip, nipDuplicatesOf } from "@/lib/partner";
+import { hasVerifiedRegistrationExtract } from "@/lib/partner-verification";
 import { adminFileUrl } from "../plik/url";
 import { DecidePartner, VerifyDocumentButton } from "./decide-partner";
 import type { PartnerMemberRole, PartnerStatus } from "@/types/database";
@@ -100,6 +101,12 @@ export default async function AdminPartnersPage({
     }
   }
 
+  // OWN-7: one read for the whole tab; the same NIP under another company is
+  // either the same company twice or somebody filing a real, publicly listed
+  // company as their own. A failed read renders no warnings — decidePartner
+  // reads again and refuses the activation rather than assume there are none.
+  const nipHolders = (await partnersByNip(admin, rows.map((p) => p.partner_private?.nip ?? ""))) ?? [];
+
   const { data: carCounts } = await admin
     .from("cars")
     .select("partner_id")
@@ -143,6 +150,8 @@ export default async function AdminPartnersPage({
         <div className="space-y-4">
           {rows.map((partner) => {
             const priv = partner.partner_private;
+            const hasVerifiedExtract = hasVerifiedRegistrationExtract(partner.partner_documents ?? []);
+            const duplicateNipOf = nipDuplicatesOf(nipHolders, priv?.nip, partner.id);
             return (
               <Card key={partner.id}>
                 <CardHeader className="flex flex-row items-start justify-between space-y-0">
@@ -178,6 +187,13 @@ export default async function AdminPartnersPage({
                     </p>
                   </div>
 
+                  {duplicateNipOf && (
+                    <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-2 text-xs text-foreground">
+                      Uwaga: ten sam NIP ma w GoMambo także: {duplicateNipOf}. Sprawdź, czy to ta sama
+                      firma, zanim ją zweryfikujesz.
+                    </p>
+                  )}
+
                   {priv?.nip && (
                     <p className="text-xs">
                       Sprawdź w rejestrach:{" "}
@@ -207,6 +223,14 @@ export default async function AdminPartnersPage({
                       >
                         CEIDG
                       </a>
+                    </p>
+                  )}
+
+                  {/* OWN-7, Rafał's part: the panel only reminds, it cannot check a phone call. */}
+                  {partner.status !== "active" && (
+                    <p className="text-xs">
+                      Przed weryfikacją zadzwoń na numer firmy z rejestru albo z wizytówki Google — nie
+                      z formularza — i sprawdź, czy domena e-maila kontaktowego pasuje do firmy.
                     </p>
                   )}
 
@@ -255,6 +279,15 @@ export default async function AdminPartnersPage({
                       Brak dokumentów — poproś o odpis z KRS albo wydruk z CEIDG przed weryfikacją.
                     </p>
                   )}
+                  {partner.status !== "active" &&
+                    (partner.partner_documents ?? []).length > 0 &&
+                    !hasVerifiedExtract && (
+                      <p className="text-xs text-destructive">
+                        Weryfikacja zablokowana: żaden odpis z KRS ani wydruk z CEIDG nie jest oznaczony
+                        jako sprawdzony. Otwórz dokument, porównaj nazwę, NIP i adres z rejestrem i
+                        kliknij „Oznacz jako sprawdzony”.
+                      </p>
+                    )}
 
                   {partner.status === "active" && listerId(partner.partner_members) && (
                     <Link
@@ -265,7 +298,12 @@ export default async function AdminPartnersPage({
                     </Link>
                   )}
 
-                  <DecidePartner partnerId={partner.id} status={partner.status} />
+                  <DecidePartner
+                    partnerId={partner.id}
+                    status={partner.status}
+                    canActivate={hasVerifiedExtract}
+                    duplicateNipOf={duplicateNipOf}
+                  />
                 </CardContent>
               </Card>
             );
