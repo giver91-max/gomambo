@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { sessionPassesMfa } from "@/lib/admin-guard";
 import { sendNotificationEmail } from "@/lib/email";
 import { escapeHtml } from "@/lib/html";
 import { DEPOSIT_HELD_STATES } from "@/lib/deposit";
@@ -42,7 +43,11 @@ async function requireOwnedCar(carId: string) {
       .single(),
     supabase.from("profiles").select("role").eq("id", user.id).single(),
   ]);
-  const isAdmin = profile?.role === "admin";
+  // Admin powers here mean service-role writes to someone else's car and no
+  // trip back to review — so only on a session that passed two-step
+  // verification when the account has it on (SEC-V2). Without the code the
+  // admin counts as an ordinary owner: no access to anyone else's car.
+  const isAdmin = profile?.role === "admin" && (await sessionPassesMfa(supabase, user));
 
   if (!car || (car.owner_id !== user.id && !isAdmin)) {
     return {

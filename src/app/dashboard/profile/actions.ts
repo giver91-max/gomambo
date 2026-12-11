@@ -3,8 +3,11 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
+import { createClient as createSupabaseClient, type AuthError } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { authErrorMessage } from "@/app/(auth)/auth-errors";
+import { hasVerifiedFactor } from "@/lib/admin-mfa";
+import type { Database } from "@/types/database";
 
 export type ProfileState = { error: string | null; success?: boolean };
 
@@ -107,6 +110,35 @@ export async function updateEmail(
   };
 }
 
+/**
+ * Checks the current password on a throwaway client, the same pattern as
+ * auth/confirm/actions.ts: the session the sign-in returns stays in this
+ * request's memory and is revoked straight away, so the browser's cookies are
+ * never touched. Signing in on the cookie client instead swaps an aal2
+ * session for a fresh aal1 one — with two-step verification on, the admin
+ * would land on the code page and updateUser would be refused
+ * (insufficient_aal).
+ */
+async function currentPasswordError(email: string, password: string): Promise<AuthError | null> {
+  const probe = createSupabaseClient<Database>(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } }
+  );
+  const { data, error } = await probe.auth.signInWithPassword({ email, password });
+  if (error) return error;
+  if (data.session) {
+    // scope 'local' ends only this throwaway session, never the person's
+    // sessions on their devices.
+    try {
+      await probe.auth.signOut({ scope: "local" });
+    } catch (e) {
+      console.error("[profile] could not revoke the password-check session", e);
+    }
+  }
+  return null;
+}
+
 // Requires the current password (verified via a real sign-in attempt, not
 // just "logged in") before allowing a change — the only self-service way to
 // change a password today was the logged-out /nowe-haslo reset-link flow,
@@ -135,10 +167,16 @@ export async function updatePassword(
     return { error: "Brak adresu e-mail na koncie." };
   }
 
-  const { error: verifyError } = await supabase.auth.signInWithPassword({
-    email: user.email,
-    password: currentPassword,
-  });
+  // Accounts without two-step verification (all of them until the admin turns
+  // it on) keep the old path.
+  const verifyError = hasVerifiedFactor(user.factors)
+    ? await currentPasswordError(user.email, currentPassword)
+    : (
+        await supabase.auth.signInWithPassword({
+          email: user.email,
+          password: currentPassword,
+        })
+      ).error;
   if (verifyError) {
     // A rate limit is not a wrong password — saying so would send the
     // person hunting for a password that was right all along.

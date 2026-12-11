@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { checkAdmin } from "@/lib/admin-guard";
 import { notifyUser } from "@/lib/notify-user";
 import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
@@ -14,24 +14,17 @@ import { VERIFICATION_PATH } from "@/lib/links";
 // Both only touch a verification that is still pending. A double tap, or a
 // second admin deciding the same one, would otherwise flip a decision that
 // was already mailed to the person and mail them again.
-
-const SESSION_EXPIRED = "Sesja wygasła — zaloguj się ponownie i spróbuj jeszcze raz.";
-
-// An expired session does not fail the update, RLS just matches no row, and
-// that would read as "already decided".
-async function sessionClient() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return user ? supabase : null;
-}
+//
+// Both check the admin first (see admin-guard.ts): an expired session does
+// not fail the update, RLS just matches no row, and that would read as
+// "already decided".
 
 export async function approveVerification(
   verificationId: string
 ): Promise<{ error: string | null }> {
-  const supabase = await sessionClient();
-  if (!supabase) return { error: SESSION_EXPIRED };
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const supabase = guard.supabase;
   const { data: verification, error } = await supabase
     .from("identity_verifications")
     .update({ status: "approved", rejection_reason: null })
@@ -72,8 +65,9 @@ export async function rejectVerification(
     return { error: "Napisz powód — ta osoba musi wiedzieć, co poprawić." };
   }
 
-  const supabase = await sessionClient();
-  if (!supabase) return { error: SESSION_EXPIRED };
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const supabase = guard.supabase;
   const { data: verification, error } = await supabase
     .from("identity_verifications")
     // Clearing admin_alerted_at reopens the alert window (0046), so if this

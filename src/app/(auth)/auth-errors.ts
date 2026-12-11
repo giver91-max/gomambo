@@ -76,6 +76,8 @@ export function authErrorMessage(
       return "Sesja wygasła. Zaloguj się ponownie albo poproś o nowy link.";
     case "captcha_failed":
       return "Weryfikacja antyspamowa nie powiodła się. Spróbuj ponownie.";
+    case "insufficient_aal":
+      return "To konto ma włączoną weryfikację dwuetapową. Odśwież stronę i wpisz kod z aplikacji uwierzytelniającej.";
     default:
       if (error.status === 429) {
         return "Zbyt wiele prób w krótkim czasie. Odczekaj chwilę i spróbuj ponownie.";

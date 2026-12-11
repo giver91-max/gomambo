@@ -1,9 +1,7 @@
 "use server";
 
-import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { requireAdmin } from "@/lib/admin-guard";
 import { notifyUser } from "@/lib/notify-user";
 import { SITE_URL } from "@/lib/site";
 import { escapeHtml } from "@/lib/html";
@@ -11,31 +9,13 @@ import { formatZl } from "@/lib/deposit";
 import { requestVerificationIfDue } from "@/lib/booking-verification";
 import { requestDepositIfDue } from "@/lib/deposit-service";
 
-async function requireAdmin() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-  if (profile?.role !== "admin") {
-    redirect("/dashboard");
-  }
-  return createAdminClient();
-}
-
 /**
  * The money arrived on the bank account — this is what actually marks the
  * booking paid. Guarded on payment_status so a double click (or two admins)
  * can't notify the owner twice.
  */
 export async function confirmBookingTransfer(bookingId: string): Promise<{ error: string | null }> {
-  const admin = await requireAdmin();
+  const { admin } = await requireAdmin();
 
   const { data: booking, error } = await admin
     .from("bookings")
@@ -83,7 +63,7 @@ export async function confirmBookingTransfer(bookingId: string): Promise<{ error
 export async function confirmExtraChargeTransfer(
   extraChargeId: string
 ): Promise<{ error: string | null }> {
-  const admin = await requireAdmin();
+  const { admin } = await requireAdmin();
 
   const { data: extraCharge, error } = await admin
     .from("booking_extra_charges")

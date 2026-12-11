@@ -2,13 +2,15 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { checkAdmin, requireAdmin } from "@/lib/admin-guard";
+import { mfaChallengeHref } from "@/lib/admin-mfa";
 import { getOrCreateAdminConversation } from "@/lib/admin-chat";
 import { purgeUserDataAndDeleteAccount } from "@/lib/delete-account";
 
 export async function startConversationWithUser(userId: string) {
-  const supabase = await createClient();
+  // A form action with no result to show: a non-admin is redirected away.
+  const { supabase } = await requireAdmin(`/admin/users/${encodeURIComponent(userId)}`);
   const conversationId = await getOrCreateAdminConversation(supabase, userId);
   if (!conversationId) {
     // A form action: thrown, this became Next's generic English error page.
@@ -25,19 +27,10 @@ export async function startConversationWithUser(userId: string) {
 // explicitly first — otherwise avatars, ID documents, car photos, and
 // insurance/trip photos would leak in Storage after the DB rows are gone.
 export async function deleteUserAccount(userId: string): Promise<{ error: string | null }> {
-  const supabase = await createClient();
-  const {
-    data: { user: currentUser },
-  } = await supabase.auth.getUser();
-  if (!currentUser) redirect("/login");
-
-  if (currentUser.id === userId) {
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  if (guard.user.id === userId) {
     return { error: "Nie możesz usunąć własnego konta." };
-  }
-
-  const { data: callerProfile } = await supabase.from("profiles").select("role").eq("id", currentUser.id).single();
-  if (callerProfile?.role !== "admin") {
-    return { error: "Brak uprawnień." };
   }
 
   const admin = createAdminClient();
@@ -57,19 +50,15 @@ export async function deleteUserAccount(userId: string): Promise<{ error: string
 // Written with the service-role client: owner_commission_overrides has no
 // write policy for anyone else.
 export async function setOwnerCommission(userId: string, formData: FormData): Promise<void> {
-  const supabase = await createClient();
-  const {
-    data: { user: currentUser },
-  } = await supabase.auth.getUser();
-  if (!currentUser) redirect("/login");
-
-  const { data: callerProfile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", currentUser.id)
-    .single();
-  if (callerProfile?.role !== "admin") {
-    redirect(`/admin/users/${userId}?commission=forbidden`);
+  const guard = await checkAdmin();
+  if (!guard.ok) {
+    redirect(
+      guard.reason === "no_session"
+        ? "/login"
+        : guard.reason === "needs_code"
+          ? mfaChallengeHref(`/admin/users/${userId}`)
+          : `/admin/users/${userId}?commission=forbidden`
+    );
   }
 
   const rateRaw = String(formData.get("ratePercent") ?? "").trim().replace(",", ".");

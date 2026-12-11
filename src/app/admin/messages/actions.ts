@@ -1,11 +1,11 @@
 "use server";
 
-import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { checkAdmin } from "@/lib/admin-guard";
 import { sendNotificationEmails } from "@/lib/email";
 import { getOrCreateAdminConversation } from "@/lib/admin-chat";
 import { getAuthEmailsByUserId } from "@/lib/admin-users";
@@ -123,24 +123,19 @@ async function postToConversations(
   return null;
 }
 
-/**
- * Whether the signed-in user is an admin. Every action in this file checks it
- * itself: RLS keeps a non-admin to their own thread, but the notification
- * e-mail would still go out — their own text "od zespołu GoMambo", with no
- * limit, through the Resend account every other mail depends on — and a
- * server action can be called from anywhere once its id is known.
- */
-async function isAdmin(supabase: SupabaseClient<Database>, userId: string): Promise<boolean> {
-  const { data: profile } = await supabase.from("profiles").select("role").eq("id", userId).single();
-  return profile?.role === "admin";
-}
-
 function emailFailureNotice({ attempted, failed }: { attempted: number; failed: number }): string | null {
   if (failed === 0) return null;
   return attempted === 1
     ? "Wiadomość jest w czacie, ale e-mail z powiadomieniem nie wyszedł (limit wysyłki lub błąd poczty)."
     : `Wiadomość jest w czacie u wszystkich, ale ${failed} z ${attempted} e-maili z powiadomieniem nie wyszło (limit wysyłki lub błąd poczty).`;
 }
+
+// Every action in this file checks the admin itself (checkAdmin, see
+// admin-guard.ts): RLS keeps a non-admin to their own thread, but the
+// notification e-mail would still go out — their own text "od zespołu
+// GoMambo", with no limit, through the Resend account every other mail
+// depends on — and a server action can be called from anywhere once its id is
+// known.
 
 // Starts (or continues) one conversation with a specific user, or — only when
 // asked for explicitly with ALL_USERS — fans the same message out into every
@@ -149,14 +144,9 @@ export async function startAdminConversation(
   recipientId: string,
   body: string
 ): Promise<{ error: string | null; warning?: string | null }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-  if (!(await isAdmin(supabase, user.id))) {
-    return { error: "Brak uprawnień." };
-  }
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const { supabase, user } = guard;
 
   const trimmedBody = body.trim();
   if (!trimmedBody) {
@@ -191,14 +181,9 @@ export async function sendAdminChatMessage(
   conversationId: string,
   body: string
 ): Promise<{ error: string | null; warning?: string | null }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-  if (!(await isAdmin(supabase, user.id))) {
-    return { error: "Brak uprawnień." };
-  }
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const { supabase, user } = guard;
 
   const trimmedBody = body.trim();
   if (!trimmedBody) {
@@ -230,11 +215,9 @@ export async function sendAdminChatMessage(
 }
 
 export async function markAdminChatReadByAdmin(conversationId: string): Promise<void> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user || !(await isAdmin(supabase, user.id))) return;
+  const guard = await checkAdmin();
+  if (!guard.ok) return;
+  const { supabase, user } = guard;
 
   await supabase
     .from("admin_chat_messages")
@@ -252,14 +235,8 @@ export async function deleteAdminChatMessage(
   conversationId: string,
   messageId: string
 ): Promise<{ error: string | null }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-  if (!(await isAdmin(supabase, user.id))) {
-    return { error: "Brak uprawnień." };
-  }
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
 
   const admin = createAdminClient();
   const { error } = await admin

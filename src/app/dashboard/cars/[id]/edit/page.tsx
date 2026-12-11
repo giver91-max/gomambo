@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
+import { sessionPassesMfa } from "@/lib/admin-guard";
 import { EditCarForm } from "./edit-car-form";
 import { PhotoManager } from "./photo-manager";
 import { InsuranceManager } from "./insurance-manager";
@@ -40,7 +41,8 @@ export default async function EditCarPage({
   if (!car) {
     notFound();
   }
-  const isAdmin = profile?.role === "admin";
+  // As in the actions: admin powers only with two-step verification passed.
+  const isAdmin = profile?.role === "admin" && (await sessionPassesMfa(supabase, user));
   const isOwner = car.owner_id === user.id;
   if (!isOwner && !isAdmin) {
     redirect("/dashboard");

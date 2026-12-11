@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { mfaChallengeHref, sessionNeedsMfaCode } from "@/lib/admin-mfa";
 import {
   Card,
   CardContent,
@@ -24,6 +25,14 @@ export default async function SetNewPasswordPage() {
 
   if (!user) {
     redirect("/zapomniane-haslo");
+  }
+
+  // The reset link's session is aal1, and with two-step verification on Auth
+  // wants aal2 to change the password — so access to the mailbox alone does
+  // not set a new one. The code first, then back here.
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (sessionNeedsMfaCode(user.factors, aal?.currentLevel ?? null)) {
+    redirect(mfaChallengeHref("/nowe-haslo"));
   }
 
   return (

@@ -1,12 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { checkAdmin } from "@/lib/admin-guard";
 
 // Returns the problem instead of throwing it: in production Next replaces a
 // thrown server-action message with a generic English one.
 export async function setMaintenanceMode(enabled: boolean): Promise<{ error: string | null }> {
-  const supabase = await createClient();
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const supabase = guard.supabase;
   const { data, error } = await supabase
     .from("site_settings")
     .update({ maintenance_mode: enabled })

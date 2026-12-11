@@ -1,9 +1,7 @@
 "use server";
 
-import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { requireAdmin } from "@/lib/admin-guard";
 import {
   extendDepositWindow,
   markDepositSettledManually,
@@ -15,28 +13,9 @@ import {
 } from "@/lib/deposit-service";
 
 // Every action here moves or closes someone else's money, so each one
-// re-checks the role itself — the layout's redirect does not protect a
-// server action, which is callable on its own.
-async function requireAdmin(): Promise<{
-  admin: ReturnType<typeof createAdminClient>;
-  userId: string;
-}> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) redirect("/login");
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-  if (profile?.role !== "admin") {
-    redirect("/dashboard");
-  }
-  return { admin: createAdminClient(), userId: user.id };
-}
+// re-checks the admin itself (requireAdmin, see admin-guard.ts) — the
+// layout's redirect does not protect a server action, which is callable on
+// its own.
 
 function refresh() {
   revalidatePath("/admin/kaucje");

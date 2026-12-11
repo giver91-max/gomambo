@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { createClient } from "@/lib/supabase/server";
+import { checkAdmin } from "@/lib/admin-guard";
 import { notifyUser } from "@/lib/notify-user";
 import { escapeHtml } from "@/lib/html";
 import { isMaintenanceMode } from "@/lib/maintenance";
@@ -13,23 +13,14 @@ import { missingForApproval } from "./approval-gate";
 
 // Every action here returns the problem instead of throwing it: in production
 // Next replaces a thrown server-action message with a generic English one,
-// and the admin would never learn WHY the car did not go live.
-
-const SESSION_EXPIRED = "Sesja wygasła — zaloguj się ponownie i spróbuj jeszcze raz.";
-
-// An expired session does not fail an update, RLS just matches no row — which
-// would read as "the car is gone".
-async function sessionClient() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  return user ? supabase : null;
-}
+// and the admin would never learn WHY the car did not go live. Each one checks
+// the admin itself first (see admin-guard.ts): an expired session is reported
+// as such rather than reading as "the car is gone".
 
 export async function approveCar(carId: string): Promise<{ error: string | null }> {
-  const supabase = await sessionClient();
-  if (!supabase) return { error: SESSION_EXPIRED };
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const supabase = guard.supabase;
 
   const { data: current } = await supabase
     .from("cars")
@@ -195,8 +186,9 @@ export async function rejectCar(
     return { error: "Napisz powód — właściciel musi wiedzieć, co poprawić." };
   }
 
-  const supabase = await sessionClient();
-  if (!supabase) return { error: SESSION_EXPIRED };
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const supabase = guard.supabase;
   const { data: car, error } = await supabase
     .from("cars")
     .update({ status: "rejected", rejection_reason: rejectionReason })
@@ -232,8 +224,9 @@ export async function rejectCar(
 }
 
 export async function revertCarToPending(carId: string): Promise<{ error: string | null }> {
-  const supabase = await sessionClient();
-  if (!supabase) return { error: SESSION_EXPIRED };
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
+  const supabase = guard.supabase;
   const { data: car, error } = await supabase
     .from("cars")
     .update({ status: "pending", rejection_reason: null })

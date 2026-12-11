@@ -50,6 +50,7 @@ export function AdminNav({
       exact: false,
       count: pendingVerifications,
     },
+    { href: "/admin/bezpieczenstwo", label: "Bezpieczeństwo", exact: false, count: 0 },
   ];
 
   return (

@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { checkAdmin } from "@/lib/admin-guard";
 
 // The unread badge lives in the LAYOUT (see dashboard/layout.tsx and
 // admin/layout.tsx, both calling getUnreadCounts). Revalidating only
@@ -105,16 +106,8 @@ export async function deleteNotification(notificationId: string): Promise<{ erro
 // is_admin()-only) — only reachable by admins in the UI anyway (see
 // notifications/page.tsx), but service-role is still required to write it.
 export async function deleteAdminNotification(notificationId: string): Promise<{ error: string | null }> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: "Zaloguj się ponownie." };
-
-  const { data: profile } = await supabase.from("profiles").select("role").eq("id", user.id).single();
-  if (profile?.role !== "admin") {
-    return { error: "Brak uprawnień." };
-  }
+  const guard = await checkAdmin();
+  if (!guard.ok) return { error: guard.error };
 
   const admin = createAdminClient();
   const { error } = await admin

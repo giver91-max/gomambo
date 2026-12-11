@@ -3,7 +3,9 @@ import { createClient } from "@/lib/supabase/server";
 import { SiteHeader } from "@/components/site-header";
 import { AdminNav } from "@/components/admin-nav";
 import { getUnreadCounts } from "@/lib/notifications";
+import { hasVerifiedFactor, mfaChallengeHref, sessionNeedsMfaCode } from "@/lib/admin-mfa";
 import { getAdminQueueCounts } from "./queue-counts";
+import { MfaBanner } from "./mfa-banner";
 
 export default async function AdminLayout({
   children,
@@ -17,6 +19,14 @@ export default async function AdminLayout({
 
   if (!user) {
     redirect("/login");
+  }
+
+  // SEC-V2, a second layer behind the middleware: an account with a confirmed
+  // second factor gets nothing rendered here — not even the queue counts read
+  // with the service role below — until the session has passed the code.
+  const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (sessionNeedsMfaCode(user.factors, aal?.currentLevel ?? null)) {
+    redirect(mfaChallengeHref("/admin"));
   }
 
   // Middleware already redirects non-admins away from /admin/*, so this
@@ -33,6 +43,7 @@ export default async function AdminLayout({
   if (profile?.role !== "admin") {
     redirect("/dashboard");
   }
+  const mfaEnabled = hasVerifiedFactor(user.factors);
 
   return (
     <div className="min-h-screen">
@@ -44,6 +55,7 @@ export default async function AdminLayout({
         unreadNotifications={unreadNotifications}
       />
       <main className="mx-auto max-w-5xl px-6 py-8">
+        {!mfaEnabled && <MfaBanner />}
         <AdminNav
           pendingCars={queues.pendingCars}
           unreadMessages={unreadMessages}

@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { checkAdmin } from "@/lib/admin-guard";
 
 /**
  * Opens a private file for the admin: an identity document or selfie, a car's
@@ -83,18 +83,16 @@ export async function GET(request: NextRequest) {
 
   // Middleware already keeps non-admins out of /admin/*, but this hands out
   // identity documents, so it checks for itself before touching the service
-  // role.
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return plain("Zaloguj się ponownie.", 401);
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("role")
-    .eq("id", user.id)
-    .single();
-  if (profile?.role !== "admin") return plain("Brak uprawnień.", 403);
+  // role — the role, and with two-step verification on, a session that has
+  // passed the code (aal2).
+  const guard = await checkAdmin();
+  if (!guard.ok) {
+    if (guard.reason === "no_session") return plain("Zaloguj się ponownie.", 401);
+    if (guard.reason === "needs_code") {
+      return plain("Najpierw wpisz kod weryfikacji dwuetapowej — odśwież panel admina.", 403);
+    }
+    return plain("Brak uprawnień.", 403);
+  }
 
   const admin = createAdminClient();
   const file = await locate(admin, kind, id);
