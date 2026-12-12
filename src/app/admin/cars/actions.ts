@@ -4,12 +4,28 @@ import { revalidatePath } from "next/cache";
 import { checkAdmin } from "@/lib/admin-guard";
 import { notifyUser } from "@/lib/notify-user";
 import { escapeHtml } from "@/lib/html";
+import { SITE_URL } from "@/lib/site";
 import { isMaintenanceMode } from "@/lib/maintenance";
 import { carDocumentsExpired, DOCUMENTS_EXPIRED_REASON } from "@/lib/car-form";
 import { getVerificationStatus } from "@/lib/verification-gate";
 import { PARTNER_STATUS_LABELS } from "@/lib/partner";
+import { hasAcceptedCurrentTerms } from "@/lib/terms";
+import { isIdentityWithdrawalPause } from "@/lib/identity-withdrawal";
+import {
+  groundAllowed,
+  moderationBodySuffix,
+  moderationStatementHtml,
+  withPeriod,
+  type ModerationGround,
+} from "@/lib/moderation-statement";
+import { existingContentReportId, recordModerationDecision } from "@/lib/moderation-log";
 import type { PartnerStatus } from "@/types/database";
-import { missingForApproval } from "./approval-gate";
+import {
+  isAwaitingOwnerStatement,
+  missingForApproval,
+  PARTNER_INACTIVE_REASON,
+  RENTAL_RIGHT_PENDING_REASON,
+} from "./approval-gate";
 
 // Every action here returns the problem instead of throwing it: in production
 // Next replaces a thrown server-action message with a generic English one,
@@ -25,7 +41,7 @@ export async function approveCar(carId: string): Promise<{ error: string | null 
   const { data: current } = await supabase
     .from("cars")
     .select(
-      "owner_id, partner_id, status, car_private(registration_number, insurance_document_path, insurance_valid_until, inspection_valid_until, rental_right_confirmed_at), partners(status)"
+      "owner_id, partner_id, status, owner:profiles(terms_version), car_private(registration_number, insurance_document_path, insurance_valid_until, inspection_valid_until, rental_right_confirmed_at), partners(status)"
     )
     .eq("id", carId)
     .maybeSingle();
@@ -90,6 +106,9 @@ export async function approveCar(carId: string): Promise<{ error: string | null 
     | null
     | undefined;
   const partner = current.partners as unknown as { status: PartnerStatus } | null;
+  // The owner's account, read with the admin's session (profiles_select
+  // admits the admin): the listing is published under the Regulamin in force.
+  const ownerProfile = current.owner as unknown as { terms_version: string | null } | null;
   const missing = missingForApproval({
     registrationNumber: priv?.registration_number ?? null,
     insuranceDocumentPath: priv?.insurance_document_path ?? null,
@@ -103,6 +122,7 @@ export async function approveCar(carId: string): Promise<{ error: string | null 
     ownerVerification: current.partner_id
       ? null
       : (await getVerificationStatus(supabase, current.owner_id)).status,
+    ownerAcceptedCurrentTerms: hasAcceptedCurrentTerms(ownerProfile?.terms_version),
   });
   if (missing.length > 0) {
     return {
@@ -125,17 +145,11 @@ export async function approveCar(carId: string): Promise<{ error: string | null 
   if (error) return { error: `Nie udało się zatwierdzić auta: ${error.message}` };
   if (!car) return { error: "To auto nie czeka już na zatwierdzenie — odśwież stronę." };
 
-  if (car.status !== "approved" && car.rejection_reason === DOCUMENTS_EXPIRED_REASON) {
-    return {
-      error:
-        "Polisa OC lub badanie techniczne tego auta wygasło — auto zostało wstrzymane. Zatwierdzisz je, gdy właściciel doda aktualny dokument.",
-    };
-  }
+  // The database marked the car instead of publishing it. Each marker means
+  // something different — normally none is reachable, since the gate above
+  // asks for the same things, but the gate reads a moment earlier.
   if (car.status !== "approved") {
-    return {
-      error:
-        "Auto należy do wypożyczalni, która nie jest aktywna — zweryfikuj najpierw firmę w zakładce Wypożyczalnie. Ogłoszenie wróci do katalogu automatycznie.",
-    };
+    return { error: approvalHeldMessage(car.rejection_reason) };
   }
 
   // While the catalogue is closed, "visible to renters" would be false — and
@@ -175,15 +189,44 @@ export async function approveCar(carId: string): Promise<{ error: string | null 
   return { error: null };
 }
 
+/** What approveCar tells the admin when the database kept the car out of the catalogue. */
+function approvalHeldMessage(reason: string | null): string {
+  if (reason === DOCUMENTS_EXPIRED_REASON) {
+    return "Polisa OC lub badanie techniczne tego auta wygasło — auto zostało wstrzymane. Zatwierdzisz je, gdy właściciel doda aktualny dokument.";
+  }
+  if (reason === RENTAL_RIGHT_PENDING_REASON) {
+    return "Auto czeka na oświadczenie właściciela o prawie do wynajmu — trafi do katalogu, gdy właściciel potwierdzi je w swoim panelu.";
+  }
+  if (isIdentityWithdrawalPause(reason)) {
+    return "Po wycofaniu zgody biometrycznej właściciel musi ponownie zweryfikować tożsamość — auto zostało wstrzymane i wróci do katalogu po zatwierdzeniu tej weryfikacji.";
+  }
+  if (reason === PARTNER_INACTIVE_REASON) {
+    return "Auto należy do wypożyczalni, która nie jest aktywna — zweryfikuj najpierw firmę w zakładce Wypożyczalnie. Ogłoszenie wróci do katalogu automatycznie.";
+  }
+  return reason
+    ? `Baza danych wstrzymała auto zamiast je opublikować: ${reason}`
+    : "Baza danych wstrzymała auto zamiast je opublikować. Odśwież stronę i sprawdź jego dane.";
+}
+
+/**
+ * Rejecting a car in review. The owner gets the statement of reasons (DSA
+ * art. 17) — the facts, the ground and how to appeal — even with e-mail
+ * notifications turned off, and the decision goes to the register.
+ */
 export async function rejectCar(
   carId: string,
-  reason: string
+  reason: string,
+  ground: string = "listing_rules",
+  contentReportId: string | null = null
 ): Promise<{ error: string | null }> {
   // The owner has to know what to fix; "Brak podanego powodu." used to be
   // mailed when the field was left empty.
   const rejectionReason = reason.trim();
   if (!rejectionReason) {
     return { error: "Napisz powód — właściciel musi wiedzieć, co poprawić." };
+  }
+  if (!groundAllowed("car_rejected", ground)) {
+    return { error: "Wybierz podstawę decyzji." };
   }
 
   const guard = await checkAdmin();
@@ -201,42 +244,147 @@ export async function rejectCar(
   if (error) return { error: `Nie udało się odrzucić auta: ${error.message}` };
   if (!car) return { error: "To auto nie czeka już na decyzję — odśwież stronę." };
 
+  const reportId = await existingContentReportId(contentReportId);
+  const carLabel = `${car.brand} ${car.model} (${car.year})`;
   await notifyUser({
     userId: car.owner_id,
     type: "car_rejected",
+    alwaysEmail: true,
     subject: `Twoje auto wymaga poprawek: ${car.brand} ${car.model}`,
-    body: `Twoje ogłoszenie ${car.brand} ${car.model} (${car.year}) zostało odrzucone. Powód: ${rejectionReason}`,
+    body: `Twoje ogłoszenie ${carLabel} zostało odrzucone. Powód: ${withPeriod(rejectionReason)}${moderationBodySuffix(ground)}`,
     emailHtml: `
       <p>Twoje ogłoszenie na GoMambo nie zostało zatwierdzone.</p>
       <ul>
-        <li><strong>Auto:</strong> ${escapeHtml(`${car.brand} ${car.model} (${car.year})`)}</li>
-        <li><strong>Powód:</strong> ${escapeHtml(rejectionReason)}</li>
+        <li><strong>Auto:</strong> ${escapeHtml(carLabel)}</li>
       </ul>
+      ${moderationStatementHtml({
+        kind: "car_rejected",
+        facts: rejectionReason,
+        ground,
+        automation: { kind: "human" },
+        afterNotice: !!reportId,
+      })}
       <p>Popraw ogłoszenie w panelu i kliknij „Wyślij do ponownej weryfikacji”.</p>
-      <p><a href="https://www.gomambo.pl/dashboard">Przejdź do panelu →</a></p>
+      <p><a href="${SITE_URL}/dashboard">Przejdź do panelu →</a></p>
     `,
+  });
+  await recordModerationDecision({
+    kind: "car_rejected",
+    targetId: carId,
+    targetLabel: carLabel,
+    affectedUserId: car.owner_id,
+    ground,
+    facts: rejectionReason,
+    automation: "human",
+    contentReportId: reportId,
+    decidedBy: guard.user.id,
   });
 
   revalidatePath("/admin/cars");
   revalidatePath("/admin");
+  revalidatePath("/admin/naruszenia");
   revalidatePath("/dashboard");
   return { error: null };
 }
 
-export async function revertCarToPending(carId: string): Promise<{ error: string | null }> {
+/**
+ * Back to the review queue. From the catalogue (approved), or from a pause
+ * the owner could lift, this takes a published listing down — a moderation
+ * decision (DSA art. 17): a reason and a ground are required, the owner gets
+ * the statement of reasons and the reason stays on the car (the database
+ * keeps an admin's explicit reason on the way into review, 0054). A rejected
+ * car, or one still waiting for its owner's rental-right statement, was
+ * never public: it just goes back to review, without a mail.
+ */
+export async function revertCarToPending(
+  carId: string,
+  reason: string = "",
+  ground: string = "listing_rules",
+  contentReportId: string | null = null
+): Promise<{ error: string | null }> {
   const guard = await checkAdmin();
   if (!guard.ok) return { error: guard.error };
   const supabase = guard.supabase;
-  const { data: car, error } = await supabase
+
+  const { data: current } = await supabase
     .from("cars")
-    .update({ status: "pending", rejection_reason: null })
+    .select("status, rejection_reason, owner_id, brand, model, year")
     .eq("id", carId)
+    .maybeSingle();
+  if (!current) return { error: "Nie ma takiego auta — mogło zostać usunięte. Odśwież stronę." };
+  if (current.status === "pending") return { error: "To auto już czeka na weryfikację." };
+
+  const takedown =
+    current.status === "approved" || (current.status === "paused" && !isAwaitingOwnerStatement(current));
+  const takedownReason = reason.trim();
+  let takedownGround: ModerationGround | null = null;
+  if (takedown) {
+    if (!takedownReason) {
+      return { error: "Napisz powód — właściciel dostanie go w e-mailu razem z podstawą decyzji." };
+    }
+    if (!groundAllowed("car_unpublished", ground)) {
+      return { error: "Wybierz podstawę decyzji." };
+    }
+    takedownGround = ground;
+  }
+
+  const { data: moved, error } = await supabase
+    .from("cars")
+    .update({ status: "pending", rejection_reason: takedown ? takedownReason : null })
+    .eq("id", carId)
+    // The status the decision was made on: a car that changed meanwhile
+    // (the owner paused it, the cron did) is not taken down blind.
+    .eq("status", current.status)
     .select("id")
     .maybeSingle();
 
   if (error) return { error: `Nie udało się cofnąć auta do oczekujących: ${error.message}` };
-  if (!car) return { error: "Nie ma takiego auta — mogło zostać usunięte. Odśwież stronę." };
+  if (!moved) return { error: "Status auta zmienił się w międzyczasie — odśwież stronę." };
+
+  if (takedownGround) {
+    const reportId = await existingContentReportId(contentReportId);
+    const carLabel = `${current.brand} ${current.model} (${current.year})`;
+    await notifyUser({
+      userId: current.owner_id,
+      type: "car_unpublished",
+      fallbackType: "car_rejected",
+      alwaysEmail: true,
+      subject: `Ogłoszenie zdjęte z katalogu: ${current.brand} ${current.model}`,
+      body: `Zdjęliśmy z katalogu ogłoszenie ${carLabel} do ponownej weryfikacji. Powód: ${withPeriod(takedownReason)}${moderationBodySuffix(takedownGround)}`,
+      emailHtml: `
+        <p>Zdjęliśmy Twoje ogłoszenie z katalogu GoMambo do ponownej weryfikacji.</p>
+        <ul>
+          <li><strong>Auto:</strong> ${escapeHtml(carLabel)}</li>
+        </ul>
+        ${moderationStatementHtml({
+          kind: "car_unpublished",
+          facts: takedownReason,
+          ground: takedownGround,
+          automation: { kind: "human" },
+          afterNotice: !!reportId,
+        })}
+        <p>Jeśli możesz usunąć problem, popraw ogłoszenie w panelu — po zmianach sprawdzimy je ponownie.</p>
+        <p><a href="${SITE_URL}/dashboard/cars/${carId}/edit">Przejdź do edycji auta →</a></p>
+      `,
+      link: `/dashboard/cars/${carId}/edit`,
+    });
+    await recordModerationDecision({
+      kind: "car_unpublished",
+      targetId: carId,
+      targetLabel: carLabel,
+      affectedUserId: current.owner_id,
+      ground: takedownGround,
+      facts: takedownReason,
+      automation: "human",
+      contentReportId: reportId,
+      decidedBy: guard.user.id,
+    });
+  }
+
   revalidatePath("/admin/cars");
   revalidatePath("/admin");
+  revalidatePath("/admin/naruszenia");
+  revalidatePath("/dashboard");
+  revalidatePath(`/auta/${carId}`);
   return { error: null };
 }

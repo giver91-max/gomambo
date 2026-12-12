@@ -7,6 +7,11 @@ import { checkAdmin } from "@/lib/admin-guard";
 import { getVerificationStatus } from "@/lib/verification-gate";
 import { getPartnerContext, partnerCanList } from "@/lib/partner";
 import { parseCarDocumentsForm, parseCarListingForm } from "@/lib/car-form";
+import { CURRENT_TERMS_LABEL, hasAcceptedCurrentTerms } from "@/lib/terms";
+import { notifyUser } from "@/lib/notify-user";
+import { escapeHtml } from "@/lib/html";
+import { SITE_URL } from "@/lib/site";
+import { RENTAL_RIGHT_PENDING_REASON } from "@/app/admin/cars/approval-gate";
 import type { CarDraftResult, CarFormState } from "@/app/dashboard/cars/actions";
 
 /**
@@ -19,9 +24,15 @@ import type { CarDraftResult, CarFormState } from "@/app/dashboard/cars/actions"
  * auto-confirms), and the photos and policy end up in THEIR Storage folder,
  * so they can edit and delete them later like any of their own. What the
  * admin does not get is a way around the listing gates: a company must be
- * active, a private owner verified — the same rules as createCar (dashboard/cars/actions.ts). The
- * admin is the reviewer here, so the car is approved on the spot instead of
- * waiting in the queue the admin would only clear a minute later.
+ * active, a private owner verified — the same rules as createCar (dashboard/cars/actions.ts) —
+ * and the owner's account must have accepted the Regulamin in force.
+ *
+ * The admin checks the car here, but does NOT make the owner's rental-right
+ * statement (N3): in a dispute (a leased car, say) it must be the owner's own
+ * declaration. The car is saved as approved and the database (0054) turns it
+ * straight into 'paused' with RENTAL_RIGHT_PENDING_REASON. It is published
+ * only by confirmRentalRightAndPublish in the owner's panel, and the owner
+ * gets one e-mail asking for it — at the first car of a series.
  *
  * The browser uploads into the ADMIN's own folder (the only one Storage lets
  * it write to) and attach moves the files across with the service role.
@@ -34,16 +45,25 @@ import type { CarDraftResult, CarFormState } from "@/app/dashboard/cars/actions"
 // page. Its error is returned rather than thrown — in production Next
 // replaces a thrown message with a generic English one.
 
-/** The same two gates createCar (dashboard/cars/actions.ts) applies, worded for the admin. */
+/** The same two gates createCar (dashboard/cars/actions.ts) applies, worded for the admin, plus the Regulamin. */
 async function listingGate(
   admin: ReturnType<typeof createAdminClient>,
   ownerId: string
 ): Promise<{ partnerId: string | null; error: string | null }> {
-  const { data: owner } = await admin.from("profiles").select("id").eq("id", ownerId).maybeSingle();
+  const { data: owner } = await admin.from("profiles").select("id, terms_version").eq("id", ownerId).maybeSingle();
   if (!owner) return { partnerId: null, error: "Nie ma takiego użytkownika." };
+  // The account's own acceptance, so companies too: the car is listed under
+  // the Regulamin in force, and the owner will make the statement under it.
+  if (!hasAcceptedCurrentTerms(owner.terms_version)) {
+    return {
+      partnerId: null,
+      error: `Właściciel musi najpierw zaakceptować regulamin (wersja z ${CURRENT_TERMS_LABEL}). Poproś o zalogowanie się do GoMambo — regulamin pokażemy od razu po zalogowaniu. Potem dodasz auto.`,
+    };
+  }
 
   const partner = await getPartnerContext(admin, ownerId);
   if (partner) {
+    // TODO(P2B): require the company's acceptance of the P2B terms once they exist — not a gate yet.
     if (!partnerCanList(partner.status)) {
       return {
         partnerId: null,
@@ -78,9 +98,9 @@ export async function adminCreateCarDraft(
 
   const parsed = parseCarListingForm(formData);
   if (!parsed.ok) return { error: parsed.error };
-  // The statement is the owner's; the admin ticks it having had it from them
-  // (the form says so), the same as entering their plate.
-  const docs = parseCarDocumentsForm(formData, { rentalRightAlreadyConfirmed: false });
+  // The statement is not the admin's to make — the owner confirms it in
+  // their panel; a posted rental_right field is ignored.
+  const docs = parseCarDocumentsForm(formData, { rentalRightAlreadyConfirmed: true });
   if (!docs.ok) return { error: docs.error };
 
   // Service role: cars_insert_own only lets a session insert its OWN car.
@@ -106,7 +126,6 @@ export async function adminCreateCarDraft(
       car_id: car.id,
       registration_number: parsed.registrationNumber,
       ...docs.documents,
-      rental_right_confirmed_at: new Date().toISOString(),
     });
   if (privateError) {
     await admin.from("cars").delete().eq("id", car.id);
@@ -200,21 +219,29 @@ export async function adminAttachCarImages(
     .upsert({ car_id: carId, insurance_document_path: moveTarget(insuranceDocumentPath) });
   if (insuranceError) return rollback(`Nie udało się zapisać polisy (${insuranceError.message}).`);
 
-  // Read back: the catalogue invariant (0042) pauses a company's car while
-  // the company is not active, and that must not be reported as published.
+  // Read back: the database never publishes this car itself. Without the
+  // owner's statement (N3, 0054) it comes back 'paused' with
+  // RENTAL_RIGHT_PENDING_REASON — the expected answer — and a company that is
+  // not active (0042) pauses it with its own marker instead.
   const { data: published, error: approveError } = await admin
     .from("cars")
     .update({ status: "approved", rejection_reason: null })
     .eq("id", carId)
-    .select("status")
+    .select("status, rejection_reason")
     .single();
   let status = published?.status ?? null;
+  let reason = published?.rejection_reason ?? null;
   if (approveError) {
     // A failed response is not proof the update failed — the write may have
     // landed and only the answer been lost. Ask again before deciding, or a
     // retry by the admin would list the same car twice.
-    const { data: recheck } = await admin.from("cars").select("status").eq("id", carId).maybeSingle();
+    const { data: recheck } = await admin
+      .from("cars")
+      .select("status, rejection_reason")
+      .eq("id", carId)
+      .maybeSingle();
     status = recheck?.status ?? null;
+    reason = recheck?.rejection_reason ?? null;
     if (status === "pending") {
       return rollback(`Nie udało się zatwierdzić auta (${approveError.message}). Nic nie zostało zapisane — dodaj je jeszcze raz.`);
     }
@@ -224,11 +251,39 @@ export async function adminAttachCarImages(
       };
     }
   }
-  if (status !== "approved") {
+  const awaitingOwner = status === "paused" && reason === RENTAL_RIGHT_PENDING_REASON;
+  if (status !== "approved" && !awaitingOwner) {
     return {
       error:
         "Auto zapisane, ale wypożyczalnia nie jest aktywna, więc zostało wstrzymane. Wróci do katalogu po aktywacji firmy.",
     };
+  }
+
+  if (awaitingOwner) {
+    // One e-mail per series: only at the first car waiting for this owner's
+    // statement. The next ones show up in the same box in the panel.
+    const { count } = await admin
+      .from("cars")
+      .select("id", { count: "exact", head: true })
+      .eq("owner_id", ownerId)
+      .eq("status", "paused")
+      .eq("rejection_reason", RENTAL_RIGHT_PENDING_REASON);
+    if (count === 1) {
+      const carLabel = `${car.brand} ${car.model}`;
+      await notifyUser({
+        userId: ownerId,
+        type: "car_documents",
+        link: "/dashboard",
+        subject: "GoMambo przygotowało ogłoszenie Twojego auta — potwierdź je w panelu",
+        body: `GoMambo dodało do Twojego konta auto ${carLabel}. Sprawdź dane i potwierdź oświadczenie o prawie do wynajmu w panelu „Moje auta” — wtedy auto trafi do katalogu.`,
+        emailHtml: `
+          <p>Na Twoją prośbę dodaliśmy do Twojego konta w GoMambo auto <strong>${escapeHtml(carLabel)}</strong>.</p>
+          <p>Zanim pojawi się w katalogu, potrzebujemy Twojego oświadczenia, że możesz wynajmować to auto — jest Twoje albo masz zgodę właściciela lub leasingodawcy na odpłatny wynajem. Tego oświadczenia nie możemy złożyć za Ciebie.</p>
+          <p>Zaloguj się, sprawdź zdjęcia i dane auta, a potem kliknij „Potwierdź oświadczenie i opublikuj”. Jeśli dodamy kolejne auta, znajdziesz je w tym samym miejscu.</p>
+          <p><a href="${SITE_URL}/dashboard">Przejdź do panelu →</a></p>
+        `,
+      });
+    }
   }
 
   revalidatePath("/admin/cars");

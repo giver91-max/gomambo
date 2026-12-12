@@ -14,6 +14,8 @@ import { formatPriceZl } from "@/lib/money-format";
 import { setOwnerCommission, startConversationWithUser } from "../actions";
 import { DeleteUserButton } from "./delete-user-button";
 import { WithdrawBiometricButton } from "./withdraw-biometric-button";
+import { hasAcceptedCurrentTerms } from "@/lib/terms";
+import { isAwaitingOwnerStatement } from "@/app/admin/cars/approval-gate";
 import type { CarStatus } from "@/types/database";
 
 const carStatusLabel: Record<CarStatus, string> = {
@@ -57,7 +59,7 @@ export default async function AdminUserDetailPage({
     supabase.from("profiles").select("*").eq("id", params.id).single(),
     supabase
       .from("cars")
-      .select("id, brand, model, year, city, price_per_day, status")
+      .select("id, brand, model, year, city, price_per_day, status, rejection_reason")
       .eq("owner_id", params.id)
       .order("created_at", { ascending: false }),
     supabase
@@ -173,6 +175,14 @@ export default async function AdminUserDetailPage({
             {profile.terms_accepted_at
               ? formatDateTimePl(profile.terms_accepted_at)
               : "brak danych (konto sprzed wprowadzenia zgody)"}
+          </p>
+          {/* Before "Dodaj auto za tego użytkownika": the tool refuses an
+              account without the Regulamin in force. */}
+          <p>
+            Wersja regulaminu: {profile.terms_version ?? "brak"}
+            {hasAcceptedCurrentTerms(profile.terms_version)
+              ? " (aktualna)"
+              : " — nieaktualna: przed dodaniem aut za to konto właściciel musi zalogować się i zaakceptować regulamin"}
           </p>
         </CardContent>
       </Card>
@@ -306,9 +316,13 @@ export default async function AdminUserDetailPage({
                         {car.city} · {formatPriceZl(car.price_per_day)}/dzień
                       </p>
                     </div>
-                    <Badge variant={carStatusVariant[car.status]}>
-                      {carStatusLabel[car.status]}
-                    </Badge>
+                    {isAwaitingOwnerStatement(car) ? (
+                      <Badge variant="secondary">Czeka na właściciela</Badge>
+                    ) : (
+                      <Badge variant={carStatusVariant[car.status]}>
+                        {carStatusLabel[car.status]}
+                      </Badge>
+                    )}
                   </CardContent>
                 </Card>
               </Link>

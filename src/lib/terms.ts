@@ -9,6 +9,11 @@
 export const CURRENT_TERMS_VERSION = "2026-11-12";
 export const CURRENT_TERMS_LABEL = "12 listopada 2026";
 
+/** Whether a profile's accepted Regulamin (profiles.terms_version, 0051) is the one in force. */
+export function hasAcceptedCurrentTerms(version: string | null | undefined): boolean {
+  return version === CURRENT_TERMS_VERSION;
+}
+
 /**
  * The wording of the biometric consent shown before identity verification,
  * stored with each verification (and in consent_events) so it can be shown

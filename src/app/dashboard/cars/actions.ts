@@ -150,12 +150,16 @@ export async function createCar(
 
   // The plate and the documents live in car_private, not on the public
   // listing row — an approved car is readable by anyone, and RLS filters
-  // rows, not columns.
+  // rows, not columns. The statement is the owner's, made in this form; the
+  // insert trigger (0054) records the same author, source and time for a
+  // session whatever is sent, this only states the intent.
   const { error: privateError } = await supabase.from("car_private").upsert({
     car_id: carId,
     registration_number: registrationNumber,
     ...docs.documents,
     rental_right_confirmed_at: new Date().toISOString(),
+    rental_right_confirmed_by: user.id,
+    rental_right_source: "owner_new_car",
     insurance_document_path: insurancePath,
   });
   if (privateError) {

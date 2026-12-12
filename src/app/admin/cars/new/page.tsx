@@ -8,6 +8,7 @@ import { getVerificationStatus } from "@/lib/verification-gate";
 import { getPartnerContext, partnerCanList } from "@/lib/partner";
 import { loadCarAsInitialValues } from "@/lib/car-form";
 import { getOwnerCommissionRate } from "@/lib/commission";
+import { CURRENT_TERMS_LABEL, hasAcceptedCurrentTerms } from "@/lib/terms";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -57,7 +58,7 @@ export default async function AdminNewCarPage({
 
   const admin = createAdminClient();
   const [{ data: owner }, { data: authUser }, partner, verification] = await Promise.all([
-    admin.from("profiles").select("full_name").eq("id", ownerId).maybeSingle(),
+    admin.from("profiles").select("full_name, terms_version").eq("id", ownerId).maybeSingle(),
     admin.auth.admin.getUserById(ownerId),
     getPartnerContext(admin, ownerId),
     getVerificationStatus(admin, ownerId),
@@ -79,6 +80,9 @@ export default async function AdminNewCarPage({
 
   const ownerLabel = owner?.full_name || authUser?.user?.email || "ten użytkownik";
   const canList = partner ? partnerCanList(partner.status) : verification.status === "approved";
+  // The same gate as the action: the account's own acceptance of the
+  // Regulamin in force, companies included.
+  const termsOk = hasAcceptedCurrentTerms(owner?.terms_version);
 
   return (
     <div className="mx-auto max-w-lg space-y-6">
@@ -96,6 +100,12 @@ export default async function AdminNewCarPage({
 
       {!owner ? (
         <p className="text-sm text-destructive">Nie ma takiego użytkownika.</p>
+      ) : !termsOk ? (
+        <p className="rounded-lg border border-yellow-600/30 bg-yellow-600/10 p-3 text-sm">
+          To konto nie ma akceptacji aktualnego regulaminu (wersja z {CURRENT_TERMS_LABEL}). Właściciel
+          musi najpierw zaakceptować regulamin: poproś o zalogowanie się do GoMambo — regulamin
+          pokażemy od razu po zalogowaniu. Potem dodasz auta na to konto.
+        </p>
       ) : !canList ? (
         <p className="rounded-lg border border-yellow-600/30 bg-yellow-600/10 p-3 text-sm">
           {partner
@@ -107,18 +117,22 @@ export default async function AdminNewCarPage({
           {added && (
             <div className="space-y-1 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
               <p className="font-medium">
-                ✓ Dodano i zatwierdzono: {added.brand} {added.model} ({added.year})
+                ✓ Dodano: {added.brand} {added.model} ({added.year}) — czeka na potwierdzenie
+                właściciela
               </p>
               <p className="text-muted-foreground">
-                Właściciel nie dostaje maila o każdym aucie — daj mu znać sam, gdy skończysz.
-                Formularz poniżej ma dane tego auta: zmień numer rejestracyjny, polisę i zdjęcia,
-                żeby dodać kolejne.
+                Auto trafi do katalogu, gdy właściciel potwierdzi w swoim panelu oświadczenie o prawie
+                do wynajmu. E-mail z prośbą o potwierdzenie wysyłamy tylko przy pierwszym oczekującym
+                aucie — o kolejnych właściciel dowie się z panelu. Formularz poniżej ma dane tego auta:
+                zmień numer rejestracyjny, polisę i zdjęcia, żeby dodać kolejne.
               </p>
             </div>
           )}
           <p className="text-sm text-muted-foreground">
-            Auto trafi na konto właściciela i od razu będzie zatwierdzone — sprawdzasz je teraz,
-            więc nie czeka w kolejce. Właściciel może je potem edytować jak swoje.
+            Auto trafi na konto właściciela jako sprawdzone przez Ciebie, ale do katalogu wejdzie
+            dopiero wtedy, gdy właściciel sam potwierdzi w panelu oświadczenie o prawie do wynajmu
+            („Potwierdź oświadczenie i opublikuj”). Jeśli wcześniej zmieni dane auta, auto wróci do
+            zwykłej weryfikacji.
           </p>
           <NewCarForm
             key={searchParams.added ?? "new"}

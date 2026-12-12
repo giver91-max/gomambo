@@ -375,8 +375,22 @@ export function EditCarForm({
       </div>
 
       {state.error && <p className="text-sm text-destructive">{state.error}</p>}
+      {/* Whether the save sent the car back to review is the database's call
+          (0054): content does, prices and the other terms do not. */}
       {state.success && !state.error && (
-        <p className="text-sm text-muted-foreground">Zapisano zmiany.</p>
+        <p
+          className={
+            state.backToReview
+              ? "rounded-lg border border-yellow-600/30 bg-yellow-600/10 p-3 text-sm text-yellow-700 dark:text-yellow-400"
+              : "text-sm text-muted-foreground"
+          }
+        >
+          {state.backToReview
+            ? "Zapisano zmiany. Auto wróciło do sprawdzenia przez GoMambo, bo zmieniły się dane, które sprawdzamy przed publikacją. Do czasu ponownego zatwierdzenia nie będzie widoczne w katalogu — damy znać mailem."
+            : state.stayedApproved
+              ? "Zapisano zmiany. Ogłoszenie nie wymaga ponownego sprawdzenia."
+              : "Zapisano zmiany."}
+        </p>
       )}
 
       <SubmitButton>Zapisz zmiany</SubmitButton>

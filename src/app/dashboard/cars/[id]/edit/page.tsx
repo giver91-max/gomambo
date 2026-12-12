@@ -7,11 +7,12 @@ import { PhotoManager } from "./photo-manager";
 import { InsuranceManager } from "./insurance-manager";
 import { DeleteCarButton } from "./delete-car-button";
 import { ResubmitCarButton } from "./resubmit-car-button";
-import { joinPolishList, missingCarDocuments } from "@/lib/car-form";
+import { joinPolishList, missingCarDocuments, rentalRightConfirmBlocker } from "@/lib/car-form";
 import { getVerificationStatus } from "@/lib/verification-gate";
 import { countPartnerDocuments, getPartnerContext } from "@/lib/partner";
-import { ownerSideReadyForReview } from "@/app/admin/cars/approval-gate";
+import { isAwaitingOwnerStatement, ownerSideReadyForReview } from "@/app/admin/cars/approval-gate";
 import { VERIFICATION_PATH } from "@/lib/links";
+import { ConfirmRentalRightBox } from "../../confirm-rental-right-box";
 
 export default async function EditCarPage({
   params,
@@ -78,9 +79,12 @@ export default async function EditCarPage({
   }
   const insuranceIsPdf =
     carPrivate?.insurance_document_path?.toLowerCase().endsWith(".pdf") ?? false;
+  // The car waits for its owner's rental-right statement (N3): the confirm
+  // box asks for it, so the "Uzupełnij" banner leaves it out.
+  const awaitingStatement = isOwner && isAwaitingOwnerStatement(car);
   // Cars listed before 0051 have none of this; their owners used to be told
   // only "Auto czeka na weryfikację" while GoMambo waited for the documents.
-  const missingDocuments = missingCarDocuments(carPrivate);
+  const missingDocuments = missingCarDocuments(carPrivate, { statementAwaitedInPanel: awaitingStatement });
 
   // A pending car with every document is GoMambo's to review only if its
   // owner side is ready too (approval-gate.ts): until then "Zatwierdź" stays
@@ -124,8 +128,25 @@ export default async function EditCarPage({
             Edytuj auto — {car.brand} {car.model}
           </h1>
         </div>
-        <DeleteCarButton carId={car.id} redirectTo={viewingAsAdmin ? "/admin/cars" : undefined} />
+        <DeleteCarButton
+          carId={car.id}
+          redirectTo={viewingAsAdmin ? "/admin/cars" : undefined}
+          moderation={viewingAsAdmin ? { contentReportId: null } : undefined}
+        />
       </div>
+
+      {awaitingStatement && (
+        <ConfirmRentalRightBox
+          cars={[
+            {
+              id: car.id,
+              label: `${car.brand} ${car.model} (${car.year})`,
+              fix: rentalRightConfirmBlocker(carPrivate),
+            },
+          ]}
+          onEditPage
+        />
+      )}
 
       {car.status === "rejected" && isOwner && (
         <div className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
@@ -137,6 +158,19 @@ export default async function EditCarPage({
             Popraw zdjęcia, polisę albo dane poniżej, a potem wyślij auto do ponownej weryfikacji.
           </p>
           <ResubmitCarButton carId={car.id} />
+        </div>
+      )}
+
+      {/* A reason on a pending car is only ever GoMambo's takedown (DSA): the
+          database clears it on every other way into review. */}
+      {car.status === "pending" && isOwner && car.rejection_reason && (
+        <div className="space-y-1 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
+          <p className="font-medium">GoMambo zdjęło to ogłoszenie z katalogu do ponownej weryfikacji.</p>
+          <p className="text-muted-foreground">Powód: {car.rejection_reason}</p>
+          <p className="text-muted-foreground">
+            Szczegóły i informację, jak się odwołać, wysłaliśmy e-mailem. Po poprawkach sprawdzimy
+            ogłoszenie ponownie.
+          </p>
         </div>
       )}
 
@@ -183,10 +217,15 @@ export default async function EditCarPage({
         </p>
       )}
 
-      {(car.status === "approved" || car.status === "paused") && !isAdmin && (
+      {/* What sends a car back to review is the database's rule (OWN-12, 0054):
+          this lists the same columns. */}
+      {(car.status === "approved" || car.status === "paused") && !isAdmin && !awaitingStatement && (
         <p className="rounded-lg border border-yellow-600/30 bg-yellow-600/10 p-3 text-sm text-yellow-700 dark:text-yellow-400">
-          To auto jest już zatwierdzone. Jeśli zmienisz zdjęcia lub dane, ogłoszenie
-          wróci do statusu „Oczekuje na zatwierdzenie&rdquo; do czasu ponownej weryfikacji.
+          To auto jest zatwierdzone. Cenę za dzień i za miesiąc, kaucję, limit kilometrów, opłatę za
+          kilometr ponad limit, politykę paliwa i anulowania oraz dostępność zmienisz bez ponownego
+          sprawdzenia. Zmiana zdjęć, polisy OC, numeru rejestracyjnego, dat ważności OC lub przeglądu
+          albo pozostałych danych auta (np. marki, modelu, miasta, opisu, dowozu) cofnie ogłoszenie do
+          sprawdzenia przez GoMambo — do czasu ponownego zatwierdzenia nie będzie widoczne w katalogu.
         </p>
       )}
 

@@ -1,6 +1,35 @@
 import type { IdentityVerificationStatus, PartnerStatus } from "@/types/database";
 
 /**
+ * The markers the database writes when it keeps a car out of the catalogue.
+ * Each must match enforce_car_update_rules / enforce_car_insert_rules (0042,
+ * 0054) character for character — the app recognises a pause only by them,
+ * and scripts/tests/approval-gate.test.mts checks the SQL. (The expired-
+ * document marker lives in src/lib/car-form.ts, the identity one in
+ * src/lib/identity-withdrawal.ts.) This module imports types only, so the
+ * owner's car list (a client component) and the node tests can import it.
+ */
+
+/** A car that may not BECOME published until its owner makes the rental-right statement (N3, 0054). */
+export const RENTAL_RIGHT_PENDING_REASON = "Wstrzymane: czeka na oświadczenie właściciela o prawie do wynajmu.";
+
+/** A company car while the company is not active (0042). */
+export const PARTNER_INACTIVE_REASON = "Wstrzymane: wypożyczalnia nie jest aktywna w GoMambo.";
+
+/**
+ * Paused by the database until the owner confirms the statement in their
+ * panel ("Potwierdź oświadczenie i opublikuj"): a car the admin added for the
+ * owner, and any car without the statement that was on its way back into
+ * the catalogue (the owner's "Wznów", a company or identity restored).
+ */
+export function isAwaitingOwnerStatement(car: { status: string; rejection_reason: string | null }): boolean {
+  return car.status === "paused" && car.rejection_reason === RENTAL_RIGHT_PENDING_REASON;
+}
+
+export const OWNER_TERMS_MISSING =
+  "akceptacja aktualnego regulaminu (właściciel musi najpierw zaakceptować regulamin — pokażemy go po zalogowaniu)";
+
+/**
  * What a car still lacks before GoMambo may publish it.
  *
  * The database only refuses to publish a car whose OC or inspection date has
@@ -13,8 +42,10 @@ import type { IdentityVerificationStatus, PartnerStatus } from "@/types/database
  * These are the same things every new car is asked for today (createCar,
  * parseCarListingForm, parseCarDocumentsForm, the policy upload) plus the
  * owner gate (ownerListingGate): the individual's verified identity, or for a
- * rental company, the company being verified. One list, used by the review
- * card to explain the greyed-out button and by approveCar to refuse.
+ * rental company, the company being verified — and the owner's acceptance of
+ * the Regulamin in force (N3): the listing is published under it, and the
+ * statement is made under it. One list, used by the review card to explain
+ * the greyed-out button and by approveCar to refuse.
  */
 export type ApprovalFacts = {
   registrationNumber: string | null;
@@ -26,6 +57,12 @@ export type ApprovalFacts = {
   partner: { statusLabel: string; status: PartnerStatus } | null;
   /** The owner's identity verification; only checked for a private owner. */
   ownerVerification: IdentityVerificationStatus | null;
+  /**
+   * Whether the car's owner account has accepted the current Regulamin
+   * (profiles.terms_version). Company cars too: every account accepts it.
+   */
+  // TODO(P2B): when company terms (P2B) exist, require their acceptance for a car with partner_id (e.g. partners.p2b_terms_version). Until then companies are not blocked on it.
+  ownerAcceptedCurrentTerms: boolean;
 };
 
 export function missingForApproval(facts: ApprovalFacts): string[] {
@@ -35,6 +72,7 @@ export function missingForApproval(facts: ApprovalFacts): string[] {
   if (!facts.insuranceValidUntil) missing.push("data ważności OC");
   if (!facts.inspectionValidUntil) missing.push("termin badania technicznego");
   if (!facts.rentalRightConfirmedAt) missing.push("oświadczenie o prawie do wynajmu");
+  if (!facts.ownerAcceptedCurrentTerms) missing.push(OWNER_TERMS_MISSING);
   if (facts.partner) {
     if (facts.partner.status !== "active") {
       missing.push(`zweryfikowana wypożyczalnia (teraz: ${facts.partner.statusLabel})`);

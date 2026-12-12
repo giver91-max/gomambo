@@ -12,8 +12,14 @@ import { stripeMode } from "@/lib/stripe";
 import { OnboardingSteps, type OnboardingStep } from "./onboarding-steps";
 import { VERIFICATION_PATH } from "@/lib/links";
 import { formatPriceZl } from "@/lib/money-format";
-import { joinPolishList, missingCarDocuments, type CarDocumentsRecord } from "@/lib/car-form";
-import { ownerSideReadyForReview } from "@/app/admin/cars/approval-gate";
+import {
+  joinPolishList,
+  missingCarDocuments,
+  rentalRightConfirmBlocker,
+  type CarDocumentsRecord,
+} from "@/lib/car-form";
+import { isAwaitingOwnerStatement, ownerSideReadyForReview } from "@/app/admin/cars/approval-gate";
+import { ConfirmRentalRightBox } from "./cars/confirm-rental-right-box";
 
 const AVAILABILITY_WINDOW_DAYS = 60;
 
@@ -49,8 +55,10 @@ export default async function DashboardPage() {
   const partnerDocumentCount = partner ? await countPartnerDocuments(supabase, partner.partnerId) : 0;
   const canAddCar = partner ? partnerCanList(partner.status) : verification.status === "approved";
 
+  // A car waiting for its owner's rental-right statement (N3) was never
+  // live: it is not an active listing until the box below publishes it.
   const activeListings = (cars ?? []).filter(
-    (c) => c.status === "approved" || c.status === "paused"
+    (c) => (c.status === "approved" || c.status === "paused") && !isAwaitingOwnerStatement(c)
   ).length;
   const pendingRequests = (bookings ?? []).filter((b) => b.status === "requested").length;
   const completedBookings = (bookings ?? []).filter((b) => b.status === "completed");
@@ -100,18 +108,33 @@ export default async function DashboardPage() {
   // The documents stay on the server: the list below only gets, per car,
   // the words for what is missing.
   const carList = (cars ?? []).map((car) => ({ ...car, car_private: undefined }));
+  // Cars the database keeps paused until their owner makes the rental-right
+  // statement (N3): the confirm box asks for it, not the "Uzupełnij" lines.
+  const awaitingIds = new Set(carList.filter(isAwaitingOwnerStatement).map((c) => c.id));
   const missingDocumentsByCarId = new Map<string, string>();
+  const awaitingStatementCars: { id: string; label: string; fix: string | null }[] = [];
   for (const car of cars ?? []) {
     // One-to-one (car_id is the primary key), but be tolerant of either shape.
     const record = (Array.isArray(car.car_private) ? car.car_private[0] : car.car_private) as
       | CarDocumentsRecord
       | null
       | undefined;
-    const missing = missingCarDocuments(record);
+    const awaiting = awaitingIds.has(car.id);
+    const missing = missingCarDocuments(record, { statementAwaitedInPanel: awaiting });
     if (missing.length > 0) missingDocumentsByCarId.set(car.id, joinPolishList(missing));
+    if (awaiting) {
+      awaitingStatementCars.push({
+        id: car.id,
+        label: `${car.brand} ${car.model} (${car.year})`,
+        fix: rentalRightConfirmBlocker(record),
+      });
+    }
   }
   const firstIncompleteCar = carList.find((c) => missingDocumentsByCarId.has(c.id));
-  const liveCars = carList.filter((c) => c.status === "approved" || c.status === "paused");
+  // Not live while waiting for the statement: they are not in the catalogue.
+  const liveCars = carList.filter(
+    (c) => (c.status === "approved" || c.status === "paused") && !awaitingIds.has(c.id)
+  );
   // For the steps (not the stats): a car approved before 0051 without its
   // documents is not done — the "Dodaj auto" step above asks for them, and
   // saving them sends it back for review. Counting it here crossed out
@@ -213,32 +236,40 @@ export default async function DashboardPage() {
       state:
         stepLiveCars.length > 0
           ? "done"
-          : pendingReadyForReview
-            ? "waiting"
-            : rejectedCar
-              ? "todo"
-              : "later",
+          : awaitingStatementCars.length > 0
+            ? "todo"
+            : pendingReadyForReview
+              ? "waiting"
+              : rejectedCar
+                ? "todo"
+                : "later",
       note:
         stepLiveCars.length > 0
           ? "Masz zatwierdzone auto."
-          : pendingReadyForReview
-            ? "Sprawdzamy ogłoszenie — damy znać mailem."
-            : rejectedCar
-              ? "Ogłoszenie wymaga poprawek — popraw je i wyślij ponownie."
-              : carBlockedByOwner
-                ? carBlockedByOwner.partner_id
-                  ? "Sprawdzimy ogłoszenie po weryfikacji firmy (pierwszy krok)."
-                  : partner
-                    ? // The first step is the company's here, not the identity's.
-                      "Sprawdzimy ogłoszenie po weryfikacji Twojej tożsamości w profilu."
-                    : "Sprawdzimy ogłoszenie po weryfikacji tożsamości (pierwszy krok)."
-                : liveCarsMissingDocuments
-                  ? "Po uzupełnieniu danych auta (krok wyżej) sprawdzimy je jeszcze raz."
-                  : pendingCars.length > 0
-                    ? "Sprawdzimy ogłoszenie, gdy uzupełnisz dane auta (krok wyżej)."
-                    : "Po dodaniu auta.",
-      href: rejectedCar ? `/dashboard/cars/${rejectedCar.id}/edit` : undefined,
-      cta: "Popraw auto",
+          : awaitingStatementCars.length > 0
+            ? "Potwierdź oświadczenie o prawie do wynajmu w ramce powyżej — wtedy auto trafi do katalogu."
+            : pendingReadyForReview
+              ? "Sprawdzamy ogłoszenie — damy znać mailem."
+              : rejectedCar
+                ? "Ogłoszenie wymaga poprawek — popraw je i wyślij ponownie."
+                : carBlockedByOwner
+                  ? carBlockedByOwner.partner_id
+                    ? "Sprawdzimy ogłoszenie po weryfikacji firmy (pierwszy krok)."
+                    : partner
+                      ? // The first step is the company's here, not the identity's.
+                        "Sprawdzimy ogłoszenie po weryfikacji Twojej tożsamości w profilu."
+                      : "Sprawdzimy ogłoszenie po weryfikacji tożsamości (pierwszy krok)."
+                  : liveCarsMissingDocuments
+                    ? "Po uzupełnieniu danych auta (krok wyżej) sprawdzimy je jeszcze raz."
+                    : pendingCars.length > 0
+                      ? "Sprawdzimy ogłoszenie, gdy uzupełnisz dane auta (krok wyżej)."
+                      : "Po dodaniu auta.",
+      ...(stepLiveCars.length === 0 && awaitingStatementCars.length > 0
+        ? { href: "#potwierdz-oswiadczenie", cta: "Potwierdź oświadczenie" }
+        : {
+            href: rejectedCar ? `/dashboard/cars/${rejectedCar.id}/edit` : undefined,
+            cta: "Popraw auto",
+          }),
     },
     {
       title: "Ustaw dostępność",
@@ -302,6 +333,8 @@ export default async function DashboardPage() {
           najemcy.
         </p>
       )}
+
+      {awaitingStatementCars.length > 0 && <ConfirmRentalRightBox cars={awaitingStatementCars} />}
 
       {showSteps && <OnboardingSteps steps={steps} />}
 

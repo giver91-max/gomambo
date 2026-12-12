@@ -9,6 +9,9 @@ import { PauseToggleButton } from "./cars/pause-toggle-button";
 import { bulkDeleteCars, bulkSetCarStatus } from "./cars/[id]/edit/actions";
 import { summarizeAvailableRanges } from "@/lib/availability-summary";
 import { formatPriceZl } from "@/lib/money-format";
+import { isIdentityWithdrawalPause } from "@/lib/identity-withdrawal";
+import { VERIFICATION_PATH } from "@/lib/links";
+import { isAwaitingOwnerStatement } from "@/app/admin/cars/approval-gate";
 import type { CarStatus } from "@/types/database";
 
 const AVAILABILITY_WINDOW_DAYS = 60;
@@ -39,6 +42,43 @@ type FleetCar = {
   status: CarStatus;
   rejection_reason: string | null;
 };
+
+/**
+ * Why a car is paused (or was taken down), from the marker the database
+ * keeps on it — one place, so a reason is never shown twice. The statement
+ * (N3) first: that car only needs the owner's confirmation in the box at the
+ * top. Rejections have their own line in the card.
+ */
+function StatusNote({ car }: { car: FleetCar }) {
+  if (isAwaitingOwnerStatement(car)) {
+    return (
+      <p className="text-amber-600 dark:text-amber-500">
+        Czeka na Twoje oświadczenie o prawie do wynajmu — potwierdź je w ramce „Potwierdź oświadczenie o
+        prawie do wynajmu” na górze strony.
+      </p>
+    );
+  }
+  if (car.status === "paused" && isIdentityWithdrawalPause(car.rejection_reason)) {
+    return (
+      <p className="text-amber-600 dark:text-amber-500">
+        {car.rejection_reason}{" "}
+        <Link href={VERIFICATION_PATH} className="text-primary hover:underline">
+          Zweryfikuj tożsamość →
+        </Link>
+      </p>
+    );
+  }
+  if (car.status === "paused" && car.rejection_reason?.startsWith("Wstrzymane:")) {
+    return <p className="text-amber-600 dark:text-amber-500">{car.rejection_reason}</p>;
+  }
+  if (car.status === "pending" && car.rejection_reason) {
+    // Only GoMambo's takedown leaves a reason on a pending car (DSA).
+    return (
+      <p className="text-destructive">Zdjęte z katalogu do ponownej weryfikacji. Powód: {car.rejection_reason}</p>
+    );
+  }
+  return null;
+}
 
 export function FleetCarList({
   cars,
@@ -140,7 +180,11 @@ export function FleetCarList({
                   {car.brand} {car.model} ({car.year})
                 </CardTitle>
               </div>
-              <Badge variant={statusVariant[car.status]}>{statusLabel[car.status]}</Badge>
+              {isAwaitingOwnerStatement(car) ? (
+                <Badge variant="secondary">Czeka na Twoje potwierdzenie</Badge>
+              ) : (
+                <Badge variant={statusVariant[car.status]}>{statusLabel[car.status]}</Badge>
+              )}
             </CardHeader>
             <CardContent className="space-y-2 text-sm text-muted-foreground">
               <p>{car.city}</p>
@@ -162,6 +206,7 @@ export function FleetCarList({
                   ponownie.
                 </p>
               )}
+              <StatusNote car={car} />
               {(car.status === "approved" || car.status === "paused") &&
                 (() => {
                   const dates = availabilityByCarId[car.id] ?? [];
@@ -191,7 +236,8 @@ export function FleetCarList({
                   Duplikuj to auto →
                 </Link>
               </div>
-              {(car.status === "approved" || car.status === "paused") && (
+              {/* "Wznów" cannot lift the statement marker — the box does. */}
+              {(car.status === "approved" || car.status === "paused") && !isAwaitingOwnerStatement(car) && (
                 <PauseToggleButton carId={car.id} status={car.status} />
               )}
             </CardContent>

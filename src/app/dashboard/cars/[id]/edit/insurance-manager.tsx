@@ -25,6 +25,8 @@ export function InsuranceManager({
   const [url, setUrl] = useState(initialUrl);
   const [isPdf, setIsPdf] = useState(initialIsPdf);
   const [error, setError] = useState<string | null>(null);
+  // The car went back to GoMambo's review because of the new policy (0054).
+  const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -34,6 +36,7 @@ export function InsuranceManager({
     if (!file) return;
 
     setError(null);
+    setNotice(null);
 
     startTransition(async () => {
       try {
@@ -69,6 +72,12 @@ export function InsuranceManager({
           if (result?.error) await supabase.storage.from("car-insurance").remove([path]);
           setError(result?.error ?? CONNECTION_FAILED);
           return;
+        }
+
+        if (result.backToReview) {
+          setNotice(
+            "Auto wróciło do sprawdzenia przez GoMambo, bo dodano nową polisę OC. Do czasu ponownego zatwierdzenia nie będzie widoczne w katalogu — damy znać mailem."
+          );
         }
 
         const { data: signed } = await supabase.storage
@@ -121,6 +130,7 @@ export function InsuranceManager({
       </div>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {notice && <p className="text-sm text-yellow-700 dark:text-yellow-400">{notice}</p>}
     </div>
   );
 }

@@ -305,10 +305,17 @@ export async function carDocumentsExpired(
     .select("insurance_valid_until, inspection_valid_until")
     .eq("car_id", carId)
     .maybeSingle();
+  return documentDatesExpired(data);
+}
+
+/** Whether the OC or the inspection date on record has passed. */
+export function documentDatesExpired(
+  record: { insurance_valid_until: string | null; inspection_valid_until: string | null } | null | undefined
+): boolean {
   const today = toISODate(new Date());
   return (
-    (!!data?.insurance_valid_until && data.insurance_valid_until < today) ||
-    (!!data?.inspection_valid_until && data.inspection_valid_until < today)
+    (!!record?.insurance_valid_until && record.insurance_valid_until < today) ||
+    (!!record?.inspection_valid_until && record.inspection_valid_until < today)
   );
 }
 
@@ -328,8 +335,15 @@ export type CarDocumentsRecord = {
  * car only ever saw "Sprawdzamy ogłoszenie — damy znać mailem" while GoMambo
  * waited for documents nobody had asked for. An expired date is not
  * "missing": the daily job pauses that car and says so itself.
+ *
+ * statementAwaitedInPanel: the car waits for its owner's rental-right
+ * statement in the panel (N3) — the confirm box there asks for it, so it is
+ * left off this list.
  */
-export function missingCarDocuments(record: CarDocumentsRecord | null | undefined): string[] {
+export function missingCarDocuments(
+  record: CarDocumentsRecord | null | undefined,
+  { statementAwaitedInPanel = false }: { statementAwaitedInPanel?: boolean } = {}
+): string[] {
   const missing: string[] = [];
   if (!record?.registration_number) missing.push("numer rejestracyjny");
   if (!record?.insurance_document_path) missing.push("polisę OC");
@@ -338,11 +352,26 @@ export function missingCarDocuments(record: CarDocumentsRecord | null | undefine
   if (noInsuranceDate && noInspectionDate) missing.push("daty ważności OC i przeglądu");
   else if (noInsuranceDate) missing.push("datę ważności OC");
   else if (noInspectionDate) missing.push("datę ważności przeglądu");
-  if (!record?.rental_right_confirmed_at) missing.push("oświadczenie o prawie do wynajmu");
+  if (!record?.rental_right_confirmed_at && !statementAwaitedInPanel) {
+    missing.push("oświadczenie o prawie do wynajmu");
+  }
   return missing;
 }
 
 /** "a, b, c oraz d" — "oraz", because the items themselves may contain "i". */
+/**
+ * What stops the owner's rental-right confirmation (N3) for a car waiting
+ * for it, worded to follow the car's name ("uzupełnij …"); null when only
+ * the statement is missing. The confirm box shows this instead of the
+ * checkbox, and confirmRentalRightAndPublish refuses for the same reasons.
+ */
+export function rentalRightConfirmBlocker(record: CarDocumentsRecord | null | undefined): string | null {
+  const missing = missingCarDocuments(record, { statementAwaitedInPanel: true });
+  if (missing.length > 0) return `uzupełnij ${joinPolishList(missing)}`;
+  if (documentDatesExpired(record)) return "polisa OC lub badanie techniczne wygasło — dodaj aktualny dokument i datę";
+  return null;
+}
+
 export function joinPolishList(items: string[]): string {
   if (items.length <= 1) return items.join("");
   return `${items.slice(0, -1).join(", ")} oraz ${items[items.length - 1]}`;

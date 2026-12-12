@@ -938,14 +938,22 @@ export function NewCarForm({
         )}
       </div>
 
-      <label className="flex items-start gap-2 rounded-lg border p-3 text-sm">
-        <input type="checkbox" name="rental_right" required className="mt-0.5 size-4 shrink-0" />
-        <span>
-          {forOwnerId
-            ? "Właściciel potwierdził nam, że może wynajmować to auto — jest jego właścicielem albo ma zgodę właściciela lub leasingodawcy na odpłatny wynajem."
-            : "Potwierdzam, że mogę wynajmować to auto — auto jest moje albo mam zgodę właściciela lub leasingodawcy na odpłatny wynajem."}
-        </span>
-      </label>
+      {/* The statement is the owner's own (N3): an admin adding the car for
+          them cannot make it — the owner confirms it in their panel. */}
+      {forOwnerId ? (
+        <p className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
+          Oświadczenie o prawie do wynajmu złoży sam właściciel. Auto pojawi się w panelu właściciela z
+          przyciskiem „Potwierdź oświadczenie i opublikuj” i trafi do katalogu dopiero po potwierdzeniu.
+        </p>
+      ) : (
+        <label className="flex items-start gap-2 rounded-lg border p-3 text-sm">
+          <input type="checkbox" name="rental_right" required className="mt-0.5 size-4 shrink-0" />
+          <span>
+            Potwierdzam, że mogę wynajmować to auto — auto jest moje albo mam zgodę właściciela lub
+            leasingodawcy na odpłatny wynajem.
+          </span>
+        </label>
+      )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -957,7 +965,7 @@ export function NewCarForm({
             : checkingPhotos
               ? "Sprawdzamy zdjęcia…"
               : forOwnerId
-                ? "Dodaj i zatwierdź auto"
+                ? "Dodaj auto za właściciela"
                 : "Dodaj auto do weryfikacji"}
       </Button>
     </form>

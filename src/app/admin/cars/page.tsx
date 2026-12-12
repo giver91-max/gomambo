@@ -1,12 +1,19 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { CarReviewCard } from "./car-review-card";
-import type { CarStatus, IdentityVerificationStatus, PartnerStatus } from "@/types/database";
+import type {
+  CarStatus,
+  IdentityVerificationStatus,
+  PartnerStatus,
+  RentalRightSource,
+} from "@/types/database";
 import { cn } from "@/lib/utils";
 import { BackButton } from "@/components/back-button";
 import { PARTNER_STATUS_LABELS } from "@/lib/partner";
+import { hasAcceptedCurrentTerms } from "@/lib/terms";
+import { isUuid } from "@/lib/content-report-rules";
 import { adminFileUrl } from "../plik/url";
-import { missingForApproval, OWNER_VERIFICATION_LABELS } from "./approval-gate";
+import { isAwaitingOwnerStatement, missingForApproval, OWNER_VERIFICATION_LABELS } from "./approval-gate";
 
 const TABS: { value: CarStatus; label: string }[] = [
   { value: "pending", label: "Oczekujące" },
@@ -18,7 +25,7 @@ const TABS: { value: CarStatus; label: string }[] = [
 export default async function AdminCarsPage({
   searchParams,
 }: {
-  searchParams: { status?: string };
+  searchParams: { status?: string; id?: string; zgloszenie?: string };
 }) {
   const status: CarStatus =
     searchParams.status === "approved" ||
@@ -26,16 +33,23 @@ export default async function AdminCarsPage({
     searchParams.status === "paused"
       ? searchParams.status
       : "pending";
+  // One car, whatever its status: the link from a content report (DSA). The
+  // report's id travels with the decision so it can be recorded as "after a
+  // notice" — moderation-log checks it against the table.
+  const carIdFilter = searchParams.id && isUuid(searchParams.id) ? searchParams.id : null;
+  const reportId = searchParams.zgloszenie && isUuid(searchParams.zgloszenie) ? searchParams.zgloszenie : null;
 
   const supabase = await createClient();
 
-  const { data: cars } = await supabase
+  const query = supabase
     .from("cars")
     .select(
-      "*, car_images(storage_path), owner:profiles(full_name), car_private(registration_number, insurance_document_path, insurance_valid_until, inspection_valid_until, rental_right_confirmed_at), partners(trade_name, status)"
-    )
-    .eq("status", status)
-    .order("created_at", { ascending: true });
+      "*, car_images(storage_path), owner:profiles(full_name, terms_version), car_private(registration_number, insurance_document_path, insurance_valid_until, inspection_valid_until, rental_right_confirmed_at, rental_right_confirmed_by, rental_right_source), partners(trade_name, status)"
+    );
+  const { data: cars } = await (carIdFilter ? query.eq("id", carIdFilter) : query.eq("status", status)).order(
+    "created_at",
+    { ascending: true }
+  );
 
   // Whether each private owner has verified their identity — approval needs
   // it (approval-gate.ts), and the card used not to show it at all.
@@ -61,7 +75,7 @@ export default async function AdminCarsPage({
             href={`/admin/cars?status=${tab.value}`}
             className={cn(
               "px-3 py-2 text-sm",
-              status === tab.value
+              !carIdFilter && status === tab.value
                 ? "border-b-2 border-primary font-medium"
                 : "text-muted-foreground"
             )}
@@ -71,9 +85,18 @@ export default async function AdminCarsPage({
         ))}
       </div>
 
+      {carIdFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <p className="font-medium">Auto ze zgłoszenia naruszenia</p>
+          <Link href="/admin/cars" className="text-primary hover:underline">
+            ← wszystkie auta
+          </Link>
+        </div>
+      )}
+
       {!cars || cars.length === 0 ? (
         <p className="py-10 text-center text-muted-foreground">
-          Brak aut w tej kategorii.
+          {carIdFilter ? "Tego auta już nie ma — mogło zostać usunięte." : "Brak aut w tej kategorii."}
         </p>
       ) : (
         <div className="space-y-4">
@@ -84,7 +107,7 @@ export default async function AdminCarsPage({
                   supabase.storage.from("car-images").getPublicUrl(img.storage_path)
                     .data.publicUrl
               );
-              const owner = car.owner as { full_name: string } | null;
+              const owner = car.owner as unknown as { full_name: string; terms_version: string | null } | null;
 
               // Plate and insurance moved to car_private (0037); an admin
               // reads them through that table's own RLS policy.
@@ -94,6 +117,8 @@ export default async function AdminCarsPage({
                 insurance_valid_until: string | null;
                 inspection_valid_until: string | null;
                 rental_right_confirmed_at: string | null;
+                rental_right_confirmed_by: string | null;
+                rental_right_source: RentalRightSource | null;
               } | null;
 
               // A stable link signed when it is opened (../plik/route.ts): a
@@ -129,6 +154,7 @@ export default async function AdminCarsPage({
                     ? { status: carPartner.status, statusLabel: partnerStatusLabel ?? "" }
                     : null,
                 ownerVerification: car.partner_id ? null : ownerVerification,
+                ownerAcceptedCurrentTerms: hasAcceptedCurrentTerms(owner?.terms_version),
               });
 
               return (
@@ -150,7 +176,11 @@ export default async function AdminCarsPage({
                     insurance_valid_until: carPrivate?.insurance_valid_until ?? null,
                     inspection_valid_until: carPrivate?.inspection_valid_until ?? null,
                     rental_right_confirmed_at: carPrivate?.rental_right_confirmed_at ?? null,
+                    rental_right_confirmed_by: carPrivate?.rental_right_confirmed_by ?? null,
+                    rental_right_source: carPrivate?.rental_right_source ?? null,
                   }}
+                  awaitingOwnerStatement={isAwaitingOwnerStatement(car)}
+                  contentReportId={reportId}
                   ownerName={owner?.full_name ?? ""}
                   imageUrls={imageUrls}
                   insuranceUrl={insuranceUrl}

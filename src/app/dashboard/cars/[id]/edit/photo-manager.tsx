@@ -20,6 +20,9 @@ const CONNECTION_FAILED =
 
 type PhotoImage = { id: string; storagePath: string; url: string };
 
+const BACK_TO_REVIEW_NOTICE =
+  "Auto wróciło do sprawdzenia przez GoMambo, bo zmieniły się zdjęcia. Do czasu ponownego zatwierdzenia nie będzie widoczne w katalogu — damy znać mailem.";
+
 /** "1 zdjęcie", "3 zdjęcia", "5 zdjęć" — Polish plural, as seatsLabel does for seats. */
 function photosLabel(count: number): string {
   const lastTwo = count % 100;
@@ -38,6 +41,8 @@ export function PhotoManager({
 }) {
   const [photos, setPhotos] = useState(images);
   const [error, setError] = useState<string | null>(null);
+  // The car went back to GoMambo's review because its photos changed (0054).
+  const [notice, setNotice] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const [removingId, setRemovingId] = useState<string | null>(null);
@@ -49,6 +54,7 @@ export function PhotoManager({
     if (files.length === 0) return;
 
     setError(null);
+    setNotice(null);
 
     if (photos.length + files.length > MAX_IMAGES) {
       setError(`Maksymalnie ${MAX_IMAGES} zdjęć na ogłoszenie.`);
@@ -120,6 +126,8 @@ export function PhotoManager({
             return;
           }
 
+          if (result.backToReview) setNotice(BACK_TO_REVIEW_NOTICE);
+
           const { data: publicUrl } = supabase.storage.from("car-images").getPublicUrl(path);
           setPhotos((prev) => [
             ...prev,
@@ -139,6 +147,7 @@ export function PhotoManager({
 
   function handleRemove(photo: PhotoImage) {
     setError(null);
+    setNotice(null);
     if (photos.length <= 1) {
       setError("Ogłoszenie musi mieć przynajmniej jedno zdjęcie.");
       return;
@@ -151,6 +160,7 @@ export function PhotoManager({
           setError(result?.error ?? CONNECTION_FAILED);
         } else {
           setPhotos((prev) => prev.filter((p) => p.id !== photo.id));
+          if (result.backToReview) setNotice(BACK_TO_REVIEW_NOTICE);
         }
       } catch (err) {
         console.error("photo manager: remove failed", err);
@@ -202,6 +212,7 @@ export function PhotoManager({
       )}
 
       {status && <p className="text-sm text-muted-foreground">{status}</p>}
+      {notice && <p className="text-sm text-yellow-700 dark:text-yellow-400">{notice}</p>}
       {error && <p className="text-sm text-destructive">{error}</p>}
       {photos.length === 0 && (
         <p className="text-sm text-destructive">
