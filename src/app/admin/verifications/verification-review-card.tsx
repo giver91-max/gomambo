@@ -5,7 +5,8 @@ import { formatDateTimePl } from "@/lib/calendar";
 import { SELFIE_RETENTION_DAYS } from "@/lib/terms";
 import { approveVerification, rejectVerification } from "./actions";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { ModerationReasonFields } from "@/components/moderation-reason-fields";
+import { defaultGround, type ModerationGround } from "@/lib/moderation-statement";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import type {
@@ -99,6 +100,7 @@ export function VerificationReviewCard({
   selfieUrl,
 }: Props) {
   const [reason, setReason] = useState("");
+  const [ground, setGround] = useState<ModerationGround>(defaultGround("identity_rejected"));
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
@@ -133,13 +135,17 @@ export function VerificationReviewCard({
       setError("Napisz powód — ta osoba musi wiedzieć, co poprawić.");
       return;
     }
-    if (!confirm(`Odrzucić zgłoszenie: ${userName}? Ta osoba dostanie e-mail z tym powodem.`)) {
+    if (
+      !confirm(
+        `Odrzucić zgłoszenie: ${userName}? Ta osoba dostanie e-mail z powodem, podstawą decyzji i informacją o odwołaniu.`
+      )
+    ) {
       return;
     }
     setError(null);
     startTransition(async () => {
       try {
-        const result = await rejectVerification(verification.id, trimmedReason);
+        const result = await rejectVerification(verification.id, trimmedReason, ground);
         if (result.error) setError(result.error);
       } catch {
         setError("Nie udało się zapisać decyzji — sprawdź połączenie i spróbuj ponownie.");
@@ -237,12 +243,14 @@ export function VerificationReviewCard({
             <Button onClick={handleApprove} disabled={isPending} size="sm">
               Zatwierdź
             </Button>
-            <Textarea
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              rows={2}
-              placeholder="Powód odrzucenia (wymagany) — ta osoba zobaczy go w e-mailu…"
+            <ModerationReasonFields
+              kind="identity_rejected"
+              reason={reason}
+              onReasonChange={setReason}
+              ground={ground}
+              onGroundChange={setGround}
               disabled={isPending}
+              placeholder="Powód odrzucenia (wymagany) — ta osoba zobaczy go w e-mailu…"
             />
             <Button
               onClick={handleReject}

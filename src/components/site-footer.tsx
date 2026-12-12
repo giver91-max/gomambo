@@ -16,12 +16,20 @@ export function SiteFooter() {
           <Link href="/polityka-prywatnosci" className="hover:underline">
             Polityka prywatności
           </Link>
+          <Link href="/zglos-naruszenie" className="hover:underline">
+            Zgłoś naruszenie
+          </Link>
           <CookieSettingsLink className="hover:underline" />
           <a href="mailto:kontakt@gomambo.pl" className="hover:underline">
             Kontakt
           </a>
         </nav>
       </div>
+      {/* DSA art. 11 and 12: one contact point for authorities and users, and its languages. */}
+      <p className="mx-auto mt-2 max-w-5xl text-xs">
+        Punkt kontaktowy DSA dla organów i użytkowników: kontakt@gomambo.pl (po polsku i angielsku) ·
+        DSA point of contact: kontakt@gomambo.pl (Polish, English)
+      </p>
     </footer>
   );
 }

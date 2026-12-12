@@ -432,6 +432,14 @@ export default async function CarDetailPage({
               Rezerwacja wymaga potwierdzenia przez wypożyczalnię — zapłacisz dopiero po
               potwierdzeniu.
             </p>
+            {!isOwner && (
+              <Link
+                href={`/zglos-naruszenie?typ=partner&id=${car.id}`}
+                className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+              >
+                Zgłoś wypożyczalnię
+              </Link>
+            )}
           </div>
         ) : (
         <div className="flex items-center gap-3">
@@ -454,6 +462,14 @@ export default async function CarDetailPage({
             ) : (
               <p className="text-sm text-muted-foreground">Brak opinii jeszcze.</p>
             )}
+            {!isOwner && (
+              <Link
+                href={`/zglos-naruszenie?typ=profile&id=${car.id}`}
+                className="block text-xs text-muted-foreground hover:text-foreground hover:underline"
+              >
+                Zgłoś profil właściciela
+              </Link>
+            )}
           </div>
         </div>
         )}
@@ -472,12 +488,29 @@ export default async function CarDetailPage({
             {review.comment && (
               <p className="mt-1 text-muted-foreground">{review.comment}</p>
             )}
-            <p className="mt-1 text-xs text-muted-foreground">
-              {formatDatePl(review.created_at)}
-            </p>
+            {/* Visible to the owner too: the review is about them. */}
+            <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>{formatDatePl(review.created_at)}</span>
+              <Link
+                href={`/zglos-naruszenie?typ=review&id=${review.id}`}
+                className="hover:text-foreground hover:underline"
+              >
+                Zgłoś opinię
+              </Link>
+            </div>
           </div>
         ))}
       </div>
+
+      {/* DSA art. 16: anyone can report a listing, without an account. */}
+      {!isOwner && (
+        <p className="border-t pt-4 text-xs text-muted-foreground">
+          Uważasz, że to ogłoszenie narusza prawo lub Regulamin?{" "}
+          <Link href={`/zglos-naruszenie?typ=car&id=${car.id}`} className="underline hover:text-foreground">
+            Zgłoś ogłoszenie
+          </Link>
+        </p>
+      )}
     </div>
   );
 }

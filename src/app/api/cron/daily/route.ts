@@ -6,7 +6,14 @@ import { notifyUser } from "@/lib/notify-user";
 import { sendNotificationEmail } from "@/lib/email";
 import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
-import { DOCUMENTS_EXPIRED_REASON } from "@/lib/car-form";
+import { DOCUMENTS_EXPIRED_REASON, missingCarDocuments } from "@/lib/car-form";
+import { hasAcceptedCurrentTerms } from "@/lib/terms";
+import { ownerSideReadyForReview } from "@/app/admin/cars/approval-gate";
+import { ADMIN_DIGEST_MIN_AGE_HOURS, buildAdminDigest, type AdminDigestRow } from "@/lib/admin-digest";
+import { moderationBodySuffix, moderationStatementHtml } from "@/lib/moderation-statement";
+import { recordModerationDecision } from "@/lib/moderation-log";
+import { runSelfieRetention } from "@/lib/selfie-retention-job";
+import type { IdentityVerificationStatus, PartnerStatus } from "@/types/database";
 
 // How long a Partner has to confirm before the request lapses. Nothing has
 // been charged yet, so this costs the customer nothing but their time.
@@ -106,6 +113,12 @@ export async function GET(request: Request) {
 
   const expiredRequests = await step("expire-requests", () => expireStaleRequests(admin, today));
   const carDocuments = await step("car-documents", () => runCarDocumentChecks(admin, today));
+  // Off until the owner agrees to the first, irreversible run: the switch is
+  // SELFIE_RETENTION_ENABLED in lib/selfie-retention.ts, and while it is off
+  // the step reads nothing and reports { enabled: false }.
+  const selfiesPurged = await step("selfie-retention", () => runSelfieRetention(admin));
+  // Last, so it sees the queues as the steps above left them.
+  const adminDigest = await step("admin-digest", () => runAdminDigest(admin, today));
 
   const result = {
     ok: failed.length === 0,
@@ -117,6 +130,8 @@ export async function GET(request: Request) {
       : verificationResult),
     deposits,
     carDocuments,
+    selfiesPurged,
+    adminDigest,
     ...(failed.length > 0 ? { failed: failed.map((f) => f.name) } : {}),
   };
 
@@ -454,28 +469,53 @@ async function runCarDocumentChecks(
     if (!moved?.length) continue;
     paused += 1;
 
+    const insuranceExpired = !!row.insurance_valid_until && row.insurance_valid_until < today;
+    const inspectionExpired = !!row.inspection_valid_until && row.inspection_valid_until < today;
     const what = [
-      row.insurance_valid_until && row.insurance_valid_until < today
-        ? `polisa OC (ważna do ${plDate(row.insurance_valid_until)})`
-        : null,
-      row.inspection_valid_until && row.inspection_valid_until < today
-        ? `badanie techniczne (ważne do ${plDate(row.inspection_valid_until)})`
-        : null,
+      insuranceExpired ? `polisa OC (ważna do ${plDate(row.insurance_valid_until!)})` : null,
+      inspectionExpired ? `badanie techniczne (ważne do ${plDate(row.inspection_valid_until!)})` : null,
     ]
       .filter(Boolean)
       .join(" i ");
+    // The verb agrees with what expired: "polisa" is feminine, "badanie"
+    // neuter, both together plural ("Wygasła badanie" used to be mailed).
+    const expired = insuranceExpired && inspectionExpired ? "Wygasły" : inspectionExpired ? "Wygasło" : "Wygasła";
     const carLabel = `${row.cars.brand} ${row.cars.model}`;
+    // An automated moderation decision (DSA art. 17): the statement says a
+    // machine took it, it reaches the owner even with e-mails turned off,
+    // and it goes to the register without a decider.
+    const facts = `${expired} ${what} auta ${carLabel}.`;
     await notifyUser({
       userId: row.cars.owner_id,
       type: "car_documents",
+      alwaysEmail: true,
       subject: `Wstrzymaliśmy ogłoszenie: ${carLabel}`,
-      body: `Wygasła ${what} auta ${carLabel}, więc ogłoszenie jest wstrzymane. Dodaj aktualny dokument i jego datę w edycji auta — sprawdzimy go i przywrócimy ogłoszenie.`,
+      body: `${expired} ${what} auta ${carLabel}, więc ogłoszenie jest wstrzymane. Dodaj aktualny dokument i jego datę w edycji auta — sprawdzimy go i przywrócimy ogłoszenie.${moderationBodySuffix("car_documents")}`,
       emailHtml: `
-        <p>Wygasła ${escapeHtml(what)} auta <strong>${escapeHtml(carLabel)}</strong>, więc wstrzymaliśmy ogłoszenie — bez ważnego OC i przeglądu auta nie wolno wynajmować.</p>
+        <p>${expired} ${escapeHtml(what)} auta <strong>${escapeHtml(carLabel)}</strong>, więc wstrzymaliśmy ogłoszenie — bez ważnego OC i przeglądu auta nie wolno wynajmować.</p>
+        ${moderationStatementHtml({
+          kind: "car_paused_documents",
+          facts,
+          ground: "car_documents",
+          automation: {
+            kind: "automated",
+            how: "codzienne sprawdzenie dat ważności polisy OC i badania technicznego podanych w ogłoszeniu",
+          },
+        })}
         <p>Dodaj aktualny dokument i jego datę w edycji auta. Sprawdzimy go i przywrócimy ogłoszenie.</p>
         <p><a href="${SITE_URL}/dashboard/cars/${row.car_id}/edit">Przejdź do edycji auta →</a></p>
       `,
       link: `/dashboard/cars/${row.car_id}/edit`,
+    });
+    await recordModerationDecision({
+      kind: "car_paused_documents",
+      targetId: row.car_id,
+      targetLabel: carLabel,
+      affectedUserId: row.cars.owner_id,
+      ground: "car_documents",
+      facts,
+      automation: "automated",
+      decidedBy: null,
     });
   }
 
@@ -537,4 +577,185 @@ async function runCarDocumentChecks(
     throw new Error(`${errors.join("; ")} (paused ${paused}, reminded ${reminded})`);
   }
   return { paused, reminded };
+}
+
+type AdminDigestResult = {
+  verifications: number;
+  cars: number;
+  partners: number;
+  carsWaitingOnOwner: number;
+  partnersWaitingOnCompany: number;
+  sent: boolean;
+};
+
+type DigestCarRow = {
+  id: string;
+  brand: string;
+  model: string;
+  year: number;
+  owner_id: string;
+  partner_id: string | null;
+  updated_at: string;
+  owner: { full_name: string | null; terms_version: string | null } | null;
+  partners: { status: PartnerStatus; trade_name: string } | null;
+  car_private:
+    | {
+        registration_number: string | null;
+        insurance_document_path: string | null;
+        insurance_valid_until: string | null;
+        inspection_valid_until: string | null;
+        rental_right_confirmed_at: string | null;
+      }
+    | {
+        registration_number: string | null;
+        insurance_document_path: string | null;
+        insurance_valid_until: string | null;
+        inspection_valid_until: string | null;
+        rental_right_confirmed_at: string | null;
+      }[]
+    | null;
+};
+
+/**
+ * N6: one mail a day to the admin inbox listing what has waited on GoMambo
+ * itself for more than a day — identity verifications, cars and companies in
+ * review — built by lib/admin-digest.ts. Nothing is sent when nothing waits
+ * on GoMambo; items waiting on their owners are only counted. A failed send
+ * throws, so the run is marked failed and the failure mail goes out.
+ */
+async function runAdminDigest(
+  admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
+  today: string
+): Promise<AdminDigestResult> {
+  const cutoff = new Date(Date.now() - ADMIN_DIGEST_MIN_AGE_HOURS * 3_600_000).toISOString();
+
+  const [verificationsRes, carsRes, partnersRes] = await Promise.all([
+    // From updated_at, i.e. the last submission: a resubmission keeps the old
+    // created_at, and admin_alerted_at is stamped seconds after the upload.
+    admin
+      .from("identity_verifications")
+      .select("updated_at, user:profiles!identity_verifications_user_id_fkey(full_name)")
+      .eq("status", "pending")
+      .lt("updated_at", cutoff)
+      .order("updated_at"),
+    admin
+      .from("cars")
+      .select(
+        `id, brand, model, year, owner_id, partner_id, updated_at,
+         owner:profiles(full_name, terms_version),
+         partners(status, trade_name),
+         car_private(registration_number, insurance_document_path, insurance_valid_until, inspection_valid_until, rental_right_confirmed_at)`
+      )
+      .eq("status", "pending")
+      .lt("updated_at", cutoff)
+      .order("updated_at"),
+    admin
+      .from("partners")
+      .select("id, trade_name, city, updated_at, partner_documents(id)")
+      .eq("status", "pending")
+      .lt("updated_at", cutoff)
+      .order("updated_at"),
+  ]);
+  if (verificationsRes.error) throw queryFailed("admin digest: verifications", verificationsRes.error);
+  if (carsRes.error) throw queryFailed("admin digest: cars", carsRes.error);
+  if (partnersRes.error) throw queryFailed("admin digest: partners", partnersRes.error);
+
+  const verifications: AdminDigestRow[] = (
+    (verificationsRes.data ?? []) as unknown as { updated_at: string; user: { full_name: string | null } | null }[]
+  ).map((v) => ({
+    label: v.user?.full_name?.trim() || "konto bez imienia",
+    waitingSince: v.updated_at,
+  }));
+
+  // Whose move it is on each car: the same owner-side rule the owner's panel
+  // and the admin card use.
+  const cars = (carsRes.data ?? []) as unknown as DigestCarRow[];
+  const ownerIds = Array.from(new Set(cars.filter((c) => !c.partner_id).map((c) => c.owner_id)));
+  const partnerIds = Array.from(new Set(cars.map((c) => c.partner_id).filter((id): id is string => !!id)));
+  const [ownerVerificationsRes, partnerDocumentsRes] = await Promise.all([
+    ownerIds.length > 0
+      ? admin.from("identity_verifications").select("user_id, status").in("user_id", ownerIds)
+      : Promise.resolve({ data: [] as { user_id: string; status: IdentityVerificationStatus }[], error: null }),
+    partnerIds.length > 0
+      ? admin.from("partner_documents").select("partner_id").in("partner_id", partnerIds)
+      : Promise.resolve({ data: [] as { partner_id: string }[], error: null }),
+  ]);
+  if (ownerVerificationsRes.error) throw queryFailed("admin digest: owner verifications", ownerVerificationsRes.error);
+  if (partnerDocumentsRes.error) throw queryFailed("admin digest: company documents", partnerDocumentsRes.error);
+  const verificationByOwner = new Map(
+    (ownerVerificationsRes.data ?? []).map((v) => [v.user_id, v.status as IdentityVerificationStatus])
+  );
+  const documentsByPartner = new Map<string, number>();
+  for (const doc of partnerDocumentsRes.data ?? []) {
+    documentsByPartner.set(doc.partner_id, (documentsByPartner.get(doc.partner_id) ?? 0) + 1);
+  }
+
+  const carRows: AdminDigestRow[] = [];
+  let carsWaitingOnOwner = 0;
+  for (const car of cars) {
+    const priv = Array.isArray(car.car_private) ? car.car_private[0] ?? null : car.car_private;
+    const expired =
+      (!!priv?.insurance_valid_until && priv.insurance_valid_until < today) ||
+      (!!priv?.inspection_valid_until && priv.inspection_valid_until < today);
+    const onGoMambo =
+      missingCarDocuments(priv).length === 0 &&
+      !expired &&
+      // "Zatwierdź" also waits for the Regulamin in force, which the owner
+      // is asked to accept at their next login.
+      hasAcceptedCurrentTerms(car.owner?.terms_version) &&
+      ownerSideReadyForReview({
+        carPartnerId: car.partner_id,
+        partner:
+          car.partner_id && car.partners ? { partnerId: car.partner_id, status: car.partners.status } : null,
+        partnerDocumentCount: car.partner_id ? documentsByPartner.get(car.partner_id) ?? 0 : 0,
+        ownerVerification: verificationByOwner.get(car.owner_id) ?? null,
+      });
+    if (!onGoMambo) {
+      carsWaitingOnOwner += 1;
+      continue;
+    }
+    carRows.push({
+      label: `${car.brand} ${car.model} (${car.year}) — ${
+        car.partners?.trade_name ?? (car.owner?.full_name?.trim() || "właściciel bez imienia")
+      }`,
+      waitingSince: car.updated_at,
+    });
+  }
+
+  const partnerRows: AdminDigestRow[] = [];
+  let partnersWaitingOnCompany = 0;
+  for (const partner of (partnersRes.data ?? []) as unknown as {
+    trade_name: string;
+    city: string | null;
+    updated_at: string;
+    partner_documents: { id: string }[] | null;
+  }[]) {
+    if ((partner.partner_documents ?? []).length === 0) {
+      partnersWaitingOnCompany += 1;
+      continue;
+    }
+    partnerRows.push({
+      label: `${partner.trade_name}${partner.city ? `, ${partner.city}` : ""}`,
+      waitingSince: partner.updated_at,
+    });
+  }
+
+  const counts = {
+    verifications: verifications.length,
+    cars: carRows.length,
+    partners: partnerRows.length,
+    carsWaitingOnOwner,
+    partnersWaitingOnCompany,
+  };
+  const digest = buildAdminDigest(
+    { verifications, cars: carRows, partners: partnerRows, carsWaitingOnOwner, partnersWaitingOnCompany },
+    SITE_URL
+  );
+  if (!digest) return { ...counts, sent: false };
+
+  // One a day by the schedule (vercel.json); a manual re-run sends it again,
+  // to the admin inbox only.
+  const sent = await sendNotificationEmail({ to: ADMIN_ALERT_EMAIL, subject: digest.subject, html: digest.html });
+  if (!sent) throw new Error("admin digest e-mail not sent");
+  return { ...counts, sent: true };
 }

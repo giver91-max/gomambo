@@ -12,6 +12,8 @@ export type AdminQueueCounts = {
   openVerifications: number;
   pendingPartners: number;
   depositCases: number;
+  /** Reports of illegal content (DSA art. 16) not yet closed. */
+  openContentReports: number;
 };
 
 /**
@@ -41,6 +43,7 @@ export const getAdminQueueCounts = cache(async (): Promise<AdminQueueCounts> => 
     { count: openVerifications },
     { count: pendingPartners },
     { count: depositCases },
+    { count: openContentReports },
   ] = await Promise.all([
     supabase.from("cars").select("id", { count: "exact", head: true }).eq("status", "pending"),
     supabase
@@ -75,6 +78,11 @@ export const getAdminQueueCounts = cache(async (): Promise<AdminQueueCounts> => 
       .from("booking_deposits")
       .select("booking_id", { count: "exact", head: true })
       .or(`status.in.(${DEPOSIT_ADMIN_STATES.join(",")}),refund_status.eq.failed`),
+    // Same filter as the "Otwarte" view of /admin/naruszenia.
+    admin
+      .from("content_reports")
+      .select("id", { count: "exact", head: true })
+      .in("status", ["new", "in_review"]),
   ]);
 
   return {
@@ -85,5 +93,6 @@ export const getAdminQueueCounts = cache(async (): Promise<AdminQueueCounts> => 
     openVerifications: openVerifications ?? 0,
     pendingPartners: pendingPartners ?? 0,
     depositCases: depositCases ?? 0,
+    openContentReports: openContentReports ?? 0,
   };
 });

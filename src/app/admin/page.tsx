@@ -121,6 +121,8 @@ export default async function AdminOverviewPage() {
   // be the unread notifications: opening the bell emptied it ("Nic nie
   // czeka") while fifteen verifications waited, and decided ones stayed in it.
   const toReview: { label: string; count: number; href: string }[] = [
+    // First: DSA art. 16 asks for reports to be handled without undue delay.
+    { label: "Zgłoszenia naruszeń (DSA)", count: queues.openContentReports, href: "/admin/naruszenia" },
     { label: "Weryfikacje tożsamości", count: queues.pendingVerifications, href: "/admin/verifications" },
     { label: "Auta do zatwierdzenia", count: queues.pendingCars, href: "/admin/cars?status=pending" },
     { label: "Wypożyczalnie do weryfikacji", count: queues.pendingPartners, href: "/admin/partnerzy" },

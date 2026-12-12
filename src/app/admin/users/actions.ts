@@ -8,6 +8,11 @@ import { mfaChallengeHref } from "@/lib/admin-mfa";
 import { getOrCreateAdminConversation } from "@/lib/admin-chat";
 import { purgeUserDataAndDeleteAccount } from "@/lib/delete-account";
 import { withdrawBiometricConsent } from "@/lib/biometric-consent";
+import { sendNotificationEmail } from "@/lib/email";
+import { escapeHtml } from "@/lib/html";
+import { OPERATOR_ADDRESS, OPERATOR_NAME } from "@/lib/site";
+import { groundAllowed, moderationStatementHtml } from "@/lib/moderation-statement";
+import { existingContentReportId, recordModerationDecision } from "@/lib/moderation-log";
 
 export async function startConversationWithUser(userId: string) {
   // A form action with no result to show: a non-admin is redirected away.
@@ -27,20 +32,77 @@ export async function startConversationWithUser(userId: string) {
 // Storage objects aren't relationally enforced, so they're purged
 // explicitly first — otherwise avatars, ID documents, car photos, and
 // insurance/trip photos would leak in Storage after the DB rows are gone.
-export async function deleteUserAccount(userId: string): Promise<{ error: string | null }> {
+//
+// A moderation decision (DSA art. 17): the person gets the statement of
+// reasons by e-mail and the decision goes to the register. The address and
+// the name are read BEFORE the purge — afterwards there is no account to
+// read them from, and no panel to show a notification in.
+export async function deleteUserAccount(
+  userId: string,
+  reason: string,
+  ground: string = "account_data",
+  contentReportId: string | null = null
+): Promise<{ error: string | null }> {
   const guard = await checkAdmin();
   if (!guard.ok) return { error: guard.error };
   if (guard.user.id === userId) {
     return { error: "Nie możesz usunąć własnego konta." };
   }
+  const deleteReason = reason.trim();
+  if (!deleteReason) {
+    return { error: "Napisz powód — ta osoba dostanie go w e-mailu." };
+  }
+  if (!groundAllowed("account_deleted", ground)) {
+    return { error: "Wybierz podstawę decyzji." };
+  }
 
   const admin = createAdminClient();
+  const [{ data: authUser }, { data: profile }] = await Promise.all([
+    admin.auth.admin.getUserById(userId),
+    admin.from("profiles").select("full_name").eq("id", userId).maybeSingle(),
+  ]);
+  const email = authUser?.user?.email ?? null;
+  const fullName = profile?.full_name?.trim() ?? "";
+
   const { error } = await purgeUserDataAndDeleteAccount(admin, userId);
   if (error) {
     return { error };
   }
 
+  const reportId = await existingContentReportId(contentReportId);
+  if (email) {
+    await sendNotificationEmail({
+      to: email,
+      subject: "Usunęliśmy Twoje konto w GoMambo",
+      html: `
+        <p>Usunęliśmy Twoje konto w serwisie GoMambo.</p>
+        ${moderationStatementHtml({
+          kind: "account_deleted",
+          facts: deleteReason,
+          ground,
+          automation: { kind: "human" },
+          afterNotice: !!reportId,
+        })}
+        <p style="color:#888;font-size:12px">GoMambo · ${escapeHtml(OPERATOR_NAME)}, ${escapeHtml(OPERATOR_ADDRESS)} · kontakt@gomambo.pl</p>
+      `,
+    });
+  } else {
+    console.error("[admin-users] deleted account had no e-mail address, statement not sent", { userId });
+  }
+  await recordModerationDecision({
+    kind: "account_deleted",
+    targetId: userId,
+    targetLabel: `Konto: ${fullName || "bez imienia"}`,
+    affectedUserId: userId,
+    ground,
+    facts: deleteReason,
+    automation: "human",
+    contentReportId: reportId,
+    decidedBy: guard.user.id,
+  });
+
   revalidatePath("/admin/users");
+  revalidatePath("/admin/naruszenia");
   redirect("/admin/users");
 }
 

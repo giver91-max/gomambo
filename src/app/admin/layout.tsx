@@ -65,6 +65,7 @@ export default async function AdminLayout({
           openVerifications={queues.openVerifications}
           pendingPartners={queues.pendingPartners}
           depositCases={queues.depositCases}
+          openContentReports={queues.openContentReports}
         />
         {children}
       </main>

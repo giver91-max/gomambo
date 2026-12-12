@@ -3,9 +3,16 @@
 import { revalidatePath } from "next/cache";
 import { checkAdmin } from "@/lib/admin-guard";
 import { notifyUser } from "@/lib/notify-user";
-import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
 import { VERIFICATION_PATH } from "@/lib/links";
+import {
+  groundAllowed,
+  moderationBodySuffix,
+  moderationStatementHtml,
+  withPeriod,
+  type ModerationAutomation,
+} from "@/lib/moderation-statement";
+import { recordModerationDecision } from "@/lib/moderation-log";
 
 // Both return the problem instead of throwing it: in production Next replaces
 // a thrown server-action message with a generic English one, so the admin
@@ -54,15 +61,25 @@ export async function approveVerification(
   return { error: null };
 }
 
+/**
+ * A refusal is a moderation decision (DSA art. 17): the person gets the
+ * statement of reasons — even with e-mail notifications turned off — and the
+ * decision goes to the register. Only a human refuses; when the automatic
+ * face comparison ran, the statement says the reviewer had its result.
+ */
 export async function rejectVerification(
   verificationId: string,
-  reason: string
+  reason: string,
+  ground: string = "identity_verification"
 ): Promise<{ error: string | null }> {
   // The person has to know what to fix; "Brak podanego powodu." used to be
   // mailed when the field was left empty.
   const rejectionReason = reason.trim();
   if (!rejectionReason) {
     return { error: "Napisz powód — ta osoba musi wiedzieć, co poprawić." };
+  }
+  if (!groundAllowed("identity_rejected", ground)) {
+    return { error: "Wybierz podstawę decyzji." };
   }
 
   const guard = await checkAdmin();
@@ -76,7 +93,7 @@ export async function rejectVerification(
     .update({ status: "rejected", rejection_reason: rejectionReason, admin_alerted_at: null })
     .eq("id", verificationId)
     .eq("status", "pending")
-    .select("user_id")
+    .select("user_id, face_match_result")
     .maybeSingle();
 
   if (error) return { error: `Nie udało się zapisać decyzji: ${error.message}` };
@@ -85,25 +102,45 @@ export async function rejectVerification(
     return { error: "To zgłoszenie zostało już rozpatrzone albo usunięte — odśwież stronę." };
   }
 
+  // 'match' / 'no_match': the comparison ran (with the person's consent) and
+  // its result was on the card; 'not_run' / 'error': the reviewer had none.
+  const automation: ModerationAutomation =
+    verification.face_match_result === "match" || verification.face_match_result === "no_match"
+      ? {
+          kind: "human_assisted",
+          tool: "wyniku automatycznego porównania selfie ze zdjęciem w prawie jazdy (Amazon Rekognition)",
+        }
+      : { kind: "human" };
+
   await notifyUser({
     userId: verification.user_id,
     type: "identity_verification_rejected",
+    alwaysEmail: true,
     subject: "Weryfikacja tożsamości wymaga poprawek",
-    body: `Twoje zgłoszenie weryfikacji tożsamości zostało odrzucone. Powód: ${rejectionReason}`,
+    body: `Twoje zgłoszenie weryfikacji tożsamości zostało odrzucone. Powód: ${withPeriod(rejectionReason)}${moderationBodySuffix(ground)}`,
     // The reason is typed by the admin, but it is still free text going into
-    // HTML: a "<" in it would swallow the rest of the sentence.
+    // HTML — moderationStatementHtml escapes every value.
     emailHtml: `
       <p>Twoje zgłoszenie weryfikacji tożsamości na GoMambo nie zostało zaakceptowane.</p>
-      <ul>
-        <li><strong>Powód:</strong> ${escapeHtml(rejectionReason)}</li>
-      </ul>
+      ${moderationStatementHtml({ kind: "identity_rejected", facts: rejectionReason, ground, automation })}
       <p>Prześlij dokument i selfie ponownie w panelu.</p>
       <p><a href="${SITE_URL}${VERIFICATION_PATH}">Przejdź do weryfikacji →</a></p>
     `,
     // Straight to the verification card, the last one on a long profile page.
     link: VERIFICATION_PATH,
   });
+  await recordModerationDecision({
+    kind: "identity_rejected",
+    targetId: verificationId,
+    targetLabel: "Weryfikacja tożsamości",
+    affectedUserId: verification.user_id,
+    ground,
+    facts: rejectionReason,
+    automation: automation.kind,
+    decidedBy: guard.user.id,
+  });
 
   revalidatePath("/admin/verifications");
+  revalidatePath("/admin/naruszenia");
   return { error: null };
 }

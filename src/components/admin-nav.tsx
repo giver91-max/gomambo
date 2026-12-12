@@ -14,6 +14,7 @@ export function AdminNav({
   openVerifications = 0,
   pendingPartners = 0,
   depositCases = 0,
+  openContentReports = 0,
 }: {
   pendingCars: number;
   unreadMessages: number;
@@ -23,6 +24,7 @@ export function AdminNav({
   openVerifications?: number;
   pendingPartners?: number;
   depositCases?: number;
+  openContentReports?: number;
 }) {
   const pathname = usePathname();
 
@@ -35,6 +37,7 @@ export function AdminNav({
     { href: "/admin/przelewy", label: "Przelewy", exact: false, count: pendingTransfers },
     { href: "/admin/kaucje", label: "Kaucje", exact: false, count: depositCases },
     { href: "/admin/zgloszenia", label: "Zgłoszenia", exact: false, count: openReports },
+    { href: "/admin/naruszenia", label: "Naruszenia", exact: false, count: openContentReports },
     {
       href: "/admin/weryfikacje-najmu",
       label: "Weryfikacje najmu",

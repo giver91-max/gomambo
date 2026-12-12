@@ -13,6 +13,7 @@ import { formatDatePl, formatDateTimePl } from "@/lib/calendar";
 import { formatPriceZl } from "@/lib/money-format";
 import { setOwnerCommission, startConversationWithUser } from "../actions";
 import { DeleteUserButton } from "./delete-user-button";
+import { isUuid } from "@/lib/content-report-rules";
 import { WithdrawBiometricButton } from "./withdraw-biometric-button";
 import { hasAcceptedCurrentTerms } from "@/lib/terms";
 import { isAwaitingOwnerStatement } from "@/app/admin/cars/approval-gate";
@@ -51,7 +52,8 @@ export default async function AdminUserDetailPage({
   searchParams,
 }: {
   params: { id: string };
-  searchParams?: { commission?: string; wiadomosc?: string };
+  /** zgloszenie: the content report (/admin/naruszenia) a deletion would follow. */
+  searchParams?: { commission?: string; wiadomosc?: string; zgloszenie?: string };
 }) {
   const supabase = await createClient();
 
@@ -147,7 +149,13 @@ export default async function AdminUserDetailPage({
         <Link href={`/admin/cars/new?owner=${params.id}`} className={buttonVariants({ variant: "outline" })}>
           Dodaj auto za tego użytkownika
         </Link>
-        <DeleteUserButton userId={params.id} userName={profile.full_name || "ten użytkownik"} />
+        <DeleteUserButton
+          userId={params.id}
+          userName={profile.full_name || "ten użytkownik"}
+          contentReportId={
+            searchParams?.zgloszenie && isUuid(searchParams.zgloszenie) ? searchParams.zgloszenie : null
+          }
+        />
       </div>
       {searchParams?.wiadomosc === "blad" && (
         <p className="text-sm text-destructive">

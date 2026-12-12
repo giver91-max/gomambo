@@ -1,15 +1,26 @@
+import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { Card, CardContent } from "@/components/ui/card";
 import { BackButton } from "@/components/back-button";
 import { formatDateTimePl } from "@/lib/calendar";
+import { isUuid } from "@/lib/content-report-rules";
 import { DeleteReviewButton } from "./delete-review-button";
 
-// reviews_select_public lets anyone (including admin's session client) read
-// every review — only the moderation write needs the service-role client.
-export default async function AdminReviewsPage() {
+// The admin's session reads every review (is_admin() in
+// reviews_select_visible_or_author, 0054) and every profile; only the
+// moderation write needs the service-role client. ?id= and ?zgloszenie= come
+// from a report in /admin/naruszenia: the one review, and the report the
+// decision follows.
+export default async function AdminReviewsPage({
+  searchParams,
+}: {
+  searchParams: { id?: string; zgloszenie?: string };
+}) {
+  const reviewIdFilter = searchParams.id && isUuid(searchParams.id) ? searchParams.id : null;
+  const reportId = searchParams.zgloszenie && isUuid(searchParams.zgloszenie) ? searchParams.zgloszenie : null;
   const supabase = await createClient();
 
-  const { data: rawReviews } = await supabase
+  let query = supabase
     .from("reviews")
     .select(
       `id, rating, comment, created_at,
@@ -17,9 +28,9 @@ export default async function AdminReviewsPage() {
        reviewer:profiles!reviews_reviewer_id_fkey(full_name),
        reviewee:profiles!reviews_reviewee_id_fkey(full_name)`
     )
-    .is("deleted_at", null)
-    .order("created_at", { ascending: false })
-    .limit(200);
+    .is("deleted_at", null);
+  if (reviewIdFilter) query = query.eq("id", reviewIdFilter);
+  const { data: rawReviews } = await query.order("created_at", { ascending: false }).limit(200);
 
   const reviews = (rawReviews ?? []) as unknown as {
     id: string;
@@ -36,10 +47,19 @@ export default async function AdminReviewsPage() {
       <BackButton />
       <h1 className="text-2xl font-bold">Recenzje</h1>
 
+      {reviewIdFilter && (
+        <p className="text-sm text-muted-foreground">
+          Opinia ze zgłoszenia naruszenia ·{" "}
+          <Link href="/admin/reviews" className="text-primary hover:underline">
+            ← wszystkie opinie
+          </Link>
+        </p>
+      )}
+
       {reviews.length === 0 ? (
         <Card>
           <CardContent className="py-10 text-center text-muted-foreground">
-            Brak recenzji.
+            {reviewIdFilter ? "Ta opinia jest już ukryta albo nie istnieje." : "Brak recenzji."}
           </CardContent>
         </Card>
       ) : (
@@ -63,7 +83,7 @@ export default async function AdminReviewsPage() {
                   </p>
                 )}
                 {review.comment && <p className="text-sm">{review.comment}</p>}
-                <DeleteReviewButton reviewId={review.id} />
+                <DeleteReviewButton reviewId={review.id} contentReportId={reportId} />
               </CardContent>
             </Card>
           ))}

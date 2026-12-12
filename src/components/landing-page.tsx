@@ -336,7 +336,16 @@ export function LandingPage() {
           ·{" "}
           <a href="mailto:kontakt@gomambo.pl" style={{ color: "var(--gray)", textDecoration: "none" }}>
             Kontakt
-          </a>
+          </a>{" "}
+          ·{" "}
+          <Link href="/zglos-naruszenie" style={{ color: "var(--gray)", textDecoration: "none" }}>
+            Zgłoś naruszenie
+          </Link>
+        </p>
+        {/* DSA art. 11 and 12: one contact point for authorities and users, and its languages. */}
+        <p style={{ fontSize: "12px", flexBasis: "100%" }}>
+          Punkt kontaktowy DSA: kontakt@gomambo.pl (PL, EN) · DSA point of contact: kontakt@gomambo.pl
+          (Polish, English)
         </p>
       </footer>
     </div>
