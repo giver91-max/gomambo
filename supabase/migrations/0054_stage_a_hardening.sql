@@ -1437,6 +1437,24 @@ create policy "reviews_select_visible_or_author"
     or public.is_admin()
   );
 
+-- ─────────────────────────────────────────────────────────────
+-- 7d. Schema drift: 0005 is listed in schema_migrations, but production
+-- still had the 0001 policy "car_images_insert_via_own_car" (owner only),
+-- so an admin adding a photo to someone else's car on the edit page got
+-- "new row violates row-level security policy". Recreate the 0005 policy.
+-- ─────────────────────────────────────────────────────────────
+drop policy if exists "car_images_insert_via_own_car" on public.car_images;
+drop policy if exists "car_images_insert_via_own_car_or_admin" on public.car_images;
+create policy "car_images_insert_via_own_car_or_admin"
+  on public.car_images for insert
+  with check (
+    exists (
+      select 1 from public.cars
+      where cars.id = car_images.car_id
+        and (cars.owner_id = auth.uid() or public.is_admin())
+    )
+  );
+
 
 -- ═════════════════════════════════════════════════════════════
 -- 8. profile-privacy (SEC-2 / PAY-2). Last: DROP POLICY on profiles holds an
