@@ -164,3 +164,56 @@ export function parseContentReportForm(f: {
     },
   };
 }
+
+/** Reports one account or one mailbox may send per hour. */
+export const REPORTS_PER_HOUR = 10;
+/** Receipts the form sends per hour, to all addresses together. */
+export const RECEIPTS_PER_HOUR = 30;
+/** Receipts one mailbox gets per day, however its address is spelled. */
+export const RECEIPTS_PER_MAILBOX_PER_DAY = 5;
+
+/**
+ * The address as the limits count it: one mailbox, however it is spelled.
+ * Lower case, no "+tag" (jan+1@ and jan+2@ reach the same inbox), and for
+ * Gmail no dots and one domain (j.an@googlemail.com is jan@gmail.com).
+ * Without this each spelling had its own hourly limit, so one inbox could be
+ * sent any number of receipts. Must give the same as public.report_email_key
+ * in migration 0054, which fills content_reports.reporter_email_key.
+ */
+export function reportEmailKey(email: string | null | undefined): string | null {
+  const e = (email ?? "").trim().toLowerCase();
+  if (!e) return null;
+  const at = e.lastIndexOf("@");
+  if (at < 0) return e;
+  let local = e.slice(0, at);
+  let domain = e.slice(at + 1);
+  const plus = local.indexOf("+");
+  if (plus > 0) local = local.slice(0, plus);
+  if (domain === "gmail.com" || domain === "googlemail.com") {
+    local = local.replace(/\./g, "");
+    domain = "gmail.com";
+  }
+  return `${local}@${domain}`;
+}
+
+/** Whether the receipt goes out, or which cap holds it back (the report is kept either way). */
+export type ReceiptGate = "send" | "hourly_cap" | "mailbox_cap";
+
+export function receiptGate(counts: { sentLastHour: number; sentToMailboxToday: number }): ReceiptGate {
+  if (counts.sentLastHour >= RECEIPTS_PER_HOUR) return "hourly_cap";
+  if (counts.sentToMailboxToday >= RECEIPTS_PER_MAILBOX_PER_DAY) return "mailbox_cap";
+  return "send";
+}
+
+/**
+ * "Other" content has no id, so a repeat is told by what was sent: the same
+ * link, or — without one — the same description. Two different things
+ * reported without a link are two reports.
+ */
+export function isSameOtherReport(
+  earlier: { target_url: string | null; explanation: string },
+  now: { contentUrl: string | null; explanation: string }
+): boolean {
+  if (now.contentUrl) return earlier.target_url === now.contentUrl;
+  return earlier.target_url === null && earlier.explanation.trim() === now.explanation.trim();
+}

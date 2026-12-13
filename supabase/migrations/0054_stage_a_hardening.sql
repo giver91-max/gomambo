@@ -4,17 +4,21 @@
 -- One migration for the whole batch, in this order:
 --   1. admin-2fa         admin powers need the two-step code once it is on
 --   2. upload-limits     size and type limits on the buckets; a counter of
---                        paid Rekognition checks
+--                        paid Rekognition checks; the storage sums behind
+--                        the per-account budgets, the usage alert and the
+--                        orphaned-photo sweep
 --   3. privacy-biometric identity verifications can be 'withdrawn', decision
 --                        time, consent history, orphaned ID files
---   4. N3 (car_private)  who made the rental-right statement, and where
+--   4. N3 (car_private)  who made the rental-right statement, and where;
+--                        a car's files only from that car's own folder
 --   5. cars (one block)  ONE enforce_car_update_rules merging 0051, OWN-12,
 --                        the identity rule and N3; back-to-review triggers;
 --                        the owner's fleet follows their identity
---   6. dsa-reporting     content reports, moderation decisions, the two
---                        notification type lists
+--   6. dsa-reporting     content reports (limits per mailbox), moderation
+--                        decisions, the two notification type lists
 --   7. policies on busy tables, grouped so their exclusive locks are short:
---                        maintenance gate, partner integrity, hidden reviews
+--                        maintenance gate, partner integrity, hidden
+--                        reviews, storage byte budgets
 --   8. profile-privacy   the other person's profile only as a name card
 --   9. PostgREST schema reload
 --
@@ -24,10 +28,11 @@
 -- transaction. Idempotent: applying it twice in one transaction is a no-op.
 -- ─────────────────────────────────────────────────────────────
 
--- profiles, conversations, partners and reviews get new policies below, each
--- holding an exclusive lock until COMMIT; the middleware reads profiles on
--- every dashboard request. Never queue behind a long transaction and stall
--- every login with it: fail and retry instead.
+-- profiles, conversations, partners, reviews and storage.objects get new
+-- policies below, each holding an exclusive lock until COMMIT; the
+-- middleware reads profiles on every dashboard request, and every upload and
+-- file read goes through storage.objects. Never queue behind a long
+-- transaction and stall every login with it: fail and retry instead.
 set local lock_timeout = '10s';
 
 
@@ -141,6 +146,15 @@ revoke execute on function public.prevent_role_self_escalation() from public, an
 -- HEIC is on no list: the browser converts it to JPEG before sending or
 -- refuses with instructions. Storage checks new uploads only; files already
 -- stored are untouched.
+--
+-- What each guard covers, honestly:
+--   - these limits cap ONE file; on their own they let an account upload
+--     file after file into its own folder until the plan is full;
+--   - a byte budget per account on the own-folder upload policies caps ONE
+--     account (section 7e; the sum in (c) below);
+--   - signups are open, so many accounts each under its budget can still
+--     fill the 1 GB: the daily cron sums the whole project and mails
+--     user@gomambo.pl past 700 MB ((d) below). That is an alarm, not a stop.
 update storage.buckets
    set file_size_limit = 5242880,
        allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp', 'image/gif']
@@ -208,6 +222,91 @@ create index if not exists identity_check_attempts_handoff_kind_idx
 alter table public.identity_check_attempts enable row level security;
 revoke all on table public.identity_check_attempts from anon, authenticated;
 grant select, insert, delete on table public.identity_check_attempts to service_role;
+
+-- (c) How much one account keeps in its own folder of a bucket.
+--
+-- The upload policies of section 7e admit a file into the caller's own
+-- folder only while that folder holds less than the bucket's budget. A
+-- policy on storage.objects cannot sum storage.objects with a subquery of
+-- its own: the subquery is checked against the table's SELECT policies, one
+-- of which (partner-documents, 0042) has a subquery too, and Postgres stops
+-- that as infinite recursion. So the sum is taken here, as the owner, and
+-- only ever for the caller's own folder (auth.uid()): a session learns
+-- nothing but its own usage. Everything in the folder counts, also what the
+-- server stored there with the service role (pre-pickup selfies, photos from
+-- the phone); the file being uploaded does not, so the upload that crosses
+-- the budget still goes through (overshoot: one file, the bucket's limit).
+create or replace function public.storage_folder_bytes(target_bucket text)
+returns bigint
+language sql
+stable
+security definer
+set search_path = ''
+as $function$
+  select coalesce(sum((o.metadata->>'size')::bigint), 0)::bigint
+  from storage.objects o
+  where o.bucket_id = target_bucket
+    and o.name like ((select auth.uid())::text || '/%')
+$function$;
+
+revoke execute on function public.storage_folder_bytes(text) from public, anon;
+grant execute on function public.storage_folder_bytes(text) to authenticated;
+
+comment on function public.storage_folder_bytes(text) is
+  'RLS helper; must stay executable by authenticated (the storage upload policies of 0054 call it). Reveals only the size of the caller''s own folder.';
+
+-- (d) How much the whole project stores, per bucket: the daily cron mails
+-- user@gomambo.pl past 700 MB (src/lib/storage-housekeeping-job.ts).
+-- Service role only.
+create or replace function public.storage_usage()
+returns table (bucket text, files bigint, bytes bigint)
+language sql
+stable
+security definer
+set search_path = ''
+as $function$
+  select o.bucket_id, count(*)::bigint, coalesce(sum((o.metadata->>'size')::bigint), 0)::bigint
+  from storage.objects o
+  group by o.bucket_id
+  order by o.bucket_id
+$function$;
+
+-- (e) Photos nothing points at: in avatars and car-images, files that are
+-- no profile's avatar, no car photo row (and no company logo). An upload
+-- whose save never happened (a closed tab, a refused save the browser could
+-- not undo), an old avatar whose removal failed, the leftovers of a deleted
+-- car or account. Only files older than min_age: the new-car form uploads
+-- before the car row exists. The daily cron deletes them only once
+-- ORPHAN_PHOTO_SWEEP_ENABLED (src/lib/storage-housekeeping.ts) is switched
+-- on with the owner's consent; until then the dry run only counts them.
+-- Service role only.
+create or replace function public.storage_photo_orphans(target_bucket text, min_age interval default interval '1 day')
+returns table (name text)
+language sql
+stable
+security definer
+set search_path = ''
+as $function$
+  select o.name
+  from storage.objects o
+  where target_bucket in ('avatars', 'car-images')
+    and o.bucket_id = target_bucket
+    and o.created_at < now() - min_age
+    and not exists (select 1 from public.profiles p where p.avatar_path = o.name)
+    and not exists (select 1 from public.car_images ci where ci.storage_path = o.name)
+    and not exists (select 1 from public.partners pa where pa.logo_path = o.name)
+  order by o.created_at
+  limit 500
+$function$;
+
+revoke execute on function
+  public.storage_usage(),
+  public.storage_photo_orphans(text, interval)
+  from public, anon, authenticated;
+grant execute on function
+  public.storage_usage(),
+  public.storage_photo_orphans(text, interval)
+  to service_role;
 
 
 -- ═════════════════════════════════════════════════════════════
@@ -467,7 +566,8 @@ alter table public.car_private add constraint car_private_rental_right_source_ch
 -- 4b. A session makes the statement only as itself and only now. There was
 -- no INSERT trigger: createCar's session upsert could write any date. The
 -- service role (the app's server actions) records the owner it acts for,
--- trusted like the document dates (0051).
+-- trusted like the document dates (0051). The policy file must be one
+-- uploaded for this car (4d).
 create or replace function public.enforce_car_private_insert_rules()
 returns trigger
 language plpgsql
@@ -475,6 +575,14 @@ security definer
 set search_path to 'public'
 as $function$
 begin
+  if auth.uid() is not null
+     and new.insurance_document_path is not null
+     and not public.car_file_path_allowed(new.insurance_document_path, new.car_id) then
+    raise exception using
+      errcode = '42501',
+      message = 'Nieprawidłowa ścieżka pliku polisy — wgraj polisę ponownie.';
+  end if;
+
   if new.rental_right_confirmed_at is null then
     new.rental_right_confirmed_by := null;
     new.rental_right_source := null;
@@ -498,6 +606,16 @@ create trigger on_car_private_insert_rules
 -- 4c. 0051 plus: the author and the source are pinned with the statement for
 -- an owner's session; an admin session changing the statement is recorded as
 -- that admin, never as the owner; no author without a statement.
+--
+-- "Changing the statement" is a change to ANY of its three columns, not only
+-- the date: an admin session that PATCHed rental_right_confirmed_by alone
+-- (date untouched) used to be stored as sent, so it could name the owner as
+-- the author of a statement the owner never made. Writing the three back
+-- unchanged (the app's rollback in dashboard/cars/[id]/edit/actions.ts)
+-- changes nothing and keeps the author. The source is left as sent, as on
+-- INSERT (4b): the CHECK admits only the three owner steps.
+--
+-- A new policy file from a session must be one uploaded for this car (4d).
 create or replace function public.enforce_car_private_update_rules()
 returns trigger
 language plpgsql
@@ -505,6 +623,15 @@ security definer
 set search_path to 'public'
 as $function$
 begin
+  if auth.uid() is not null
+     and new.insurance_document_path is not null
+     and new.insurance_document_path is distinct from old.insurance_document_path
+     and not public.car_file_path_allowed(new.insurance_document_path, new.car_id) then
+    raise exception using
+      errcode = '42501',
+      message = 'Nieprawidłowa ścieżka pliku polisy — wgraj polisę ponownie.';
+  end if;
+
   if auth.uid() is not null and not public.is_admin() then
     new.insurance_valid_until := old.insurance_valid_until;
     new.inspection_valid_until := old.inspection_valid_until;
@@ -512,7 +639,9 @@ begin
     new.rental_right_confirmed_by := old.rental_right_confirmed_by;
     new.rental_right_source := old.rental_right_source;
   elsif auth.uid() is not null
-        and new.rental_right_confirmed_at is distinct from old.rental_right_confirmed_at then
+        and (new.rental_right_confirmed_at, new.rental_right_confirmed_by, new.rental_right_source)
+            is distinct from
+            (old.rental_right_confirmed_at, old.rental_right_confirmed_by, old.rental_right_source) then
     new.rental_right_confirmed_by := auth.uid();
   end if;
 
@@ -524,9 +653,44 @@ begin
 end;
 $function$;
 
+-- 4d. Where a car's file may be, when a session names it: the path the app
+-- itself uploads to, <folder>/<car id>/<uuid>.<ext> (new-car-form.tsx,
+-- photo-manager.tsx, insurance-manager.tsx), in the caller's own folder,
+-- or for an admin also in the car owner's. A path was stored as sent, so an
+-- owner could point a car at somebody else's file, and deleting the car or
+-- the account then deleted that file (the service role and an admin session
+-- remove whatever path is stored). The service role is not checked here
+-- (auth.uid() is null): admin/cars/new moves the files into the owner's
+-- folder itself, and createCar and adminAttachCarImages check the prefix.
+-- Used by 4b, 4c and the car_images trigger in section 5.
+create or replace function public.car_file_path_allowed(file_path text, file_car_id uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path to 'public'
+as $function$
+declare
+  folder text := split_part(file_path, '/', 1);
+begin
+  if file_path is null or file_car_id is null or auth.uid() is null then
+    return false;
+  end if;
+  if file_path !~* ('^[0-9a-f-]{36}/' || file_car_id::text || '/[0-9a-f-]{36}\.[a-z0-9]{1,5}$') then
+    return false;
+  end if;
+  if folder = auth.uid()::text then
+    return true;
+  end if;
+  return public.is_admin()
+     and exists (select 1 from public.cars c where c.id = file_car_id and c.owner_id::text = folder);
+end;
+$function$;
+
 revoke execute on function
   public.enforce_car_private_insert_rules(),
-  public.enforce_car_private_update_rules()
+  public.enforce_car_private_update_rules(),
+  public.car_file_path_allowed(text, uuid)
   from public, anon, authenticated;
 
 
@@ -865,6 +1029,35 @@ create trigger on_car_images_send_back_to_review
   after insert or update or delete on public.car_images
   for each row execute function public.car_images_send_back_to_review();
 
+-- A photo a session adds must be a file uploaded for this very car (4d):
+-- the owner's own folder, or for an admin their own (the edit page uploads
+-- there) or the owner's. addCarPhoto stored any path the browser sent, and
+-- deleting the car or the account then removed that file, someone else's
+-- photo included. Rows already stored are not re-checked; the service role
+-- (admin/cars/new, which moves the files into the owner's folder first) is
+-- not checked.
+create or replace function public.enforce_car_image_path()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if auth.uid() is not null
+     and not public.car_file_path_allowed(new.storage_path, new.car_id) then
+    raise exception using
+      errcode = '42501',
+      message = 'Nieprawidłowa ścieżka zdjęcia — dodaj zdjęcie ponownie.';
+  end if;
+  return new;
+end;
+$function$;
+
+drop trigger if exists on_car_image_path on public.car_images;
+create trigger on_car_image_path
+  before insert or update of storage_path, car_id on public.car_images
+  for each row execute function public.enforce_car_image_path();
+
 -- The plate, the policy file and its dates are reviewed too. AFTER, so the
 -- pins of enforce_car_private_update_rules (an owner session cannot move the
 -- dates or the statement) have already been applied: a pinned no-op change
@@ -976,6 +1169,7 @@ revoke execute on function
   public.enforce_car_insert_rules(),
   public.notify_car_back_to_review(),
   public.car_images_send_back_to_review(),
+  public.enforce_car_image_path(),
   public.car_private_send_back_to_review(),
   public.sync_owner_fleet_with_identity()
   from public, anon, authenticated;
@@ -1034,14 +1228,100 @@ create table if not exists public.content_reports (
 comment on table public.content_reports is
   'Zgłoszenia nielegalnych treści i treści niezgodnych z Regulaminem (DSA art. 16). Zapis tylko kluczem serwisowym, odczyt tylko admin.';
 
+-- The form sends a receipt to any address typed into it, so its limits
+-- count mailboxes, not spellings: jan.kowalski+1@googlemail.com and
+-- JanKowalski@gmail.com are one mailbox and used to be two limits.
+--   reporter_email_key   the address as the limits count it (below);
+--   receipt_skipped_at   the receipt was held back by a sending cap
+--                        (src/app/zglos-naruszenie/actions.ts): too many
+--                        receipts in the last hour overall, or to this
+--                        mailbox in the last day. The report itself is kept.
+alter table public.content_reports
+  add column if not exists reporter_email_key text,
+  add column if not exists receipt_skipped_at timestamptz;
+
+-- Lower case, no "+tag", and for Gmail no dots and one domain. Must give
+-- the same as reportEmailKey() in src/lib/content-report-rules.ts, which
+-- the server action uses to look the key up (the node tests and the dry
+-- run check the same cases on both sides).
+create or replace function public.report_email_key(email text)
+returns text
+language plpgsql
+immutable
+set search_path = ''
+as $function$
+declare
+  -- Trims what String.prototype.trim() trims in practice (spaces, tabs, line breaks).
+  e text := lower(btrim(email, E' \t\r\n'));
+  at_pos int;
+  local_part text;
+  domain_part text;
+begin
+  if e is null or e = '' then
+    return null;
+  end if;
+  if position('@' in e) = 0 then
+    return e;
+  end if;
+  -- The last '@': the domain never contains one.
+  at_pos := length(e) - position('@' in reverse(e)) + 1;
+  local_part := left(e, at_pos - 1);
+  domain_part := substr(e, at_pos + 1);
+  if position('+' in local_part) > 1 then
+    local_part := split_part(local_part, '+', 1);
+  end if;
+  if domain_part in ('gmail.com', 'googlemail.com') then
+    local_part := replace(local_part, '.', '');
+    domain_part := 'gmail.com';
+  end if;
+  return local_part || '@' || domain_part;
+end;
+$function$;
+
+-- The database fills the key, whatever the writer sent: one rule for every
+-- insert, the server action's and a hand-run one alike.
+create or replace function public.set_content_report_email_key()
+returns trigger
+language plpgsql
+set search_path = ''
+as $function$
+begin
+  new.reporter_email_key := public.report_email_key(new.reporter_email);
+  return new;
+end;
+$function$;
+
+drop trigger if exists set_content_report_email_key on public.content_reports;
+create trigger set_content_report_email_key
+  before insert or update of reporter_email, reporter_email_key on public.content_reports
+  for each row execute function public.set_content_report_email_key();
+
+-- Rows from before the column (none outside a draft of this file).
+update public.content_reports
+   set reporter_email_key = public.report_email_key(reporter_email)
+ where reporter_email_key is distinct from public.report_email_key(reporter_email);
+
+-- Only the service role inserts reports; the trigger runs as that role.
+revoke execute on function
+  public.report_email_key(text),
+  public.set_content_report_email_key()
+  from public, anon, authenticated;
+grant execute on function public.report_email_key(text) to service_role;
+
 create index if not exists idx_content_reports_status_created
   on public.content_reports (status, created_at);
 create index if not exists idx_content_reports_target
   on public.content_reports (target_type, target_id);
 create index if not exists idx_content_reports_reporter_created
   on public.content_reports (reporter_id, created_at) where reporter_id is not null;
-create index if not exists idx_content_reports_email_created
-  on public.content_reports (reporter_email, created_at) where reporter_email is not null;
+-- The limits look reports up by the key; the per-spelling index of an
+-- earlier draft of this file is not needed.
+drop index if exists public.idx_content_reports_email_created;
+create index if not exists idx_content_reports_email_key_created
+  on public.content_reports (reporter_email_key, created_at) where reporter_email_key is not null;
+-- The receipt caps count the receipts sent in the last hour or day.
+create index if not exists idx_content_reports_receipt_sent
+  on public.content_reports (receipt_sent_at) where receipt_sent_at is not null;
 create index if not exists idx_content_reports_target_owner
   on public.content_reports (target_owner_id) where target_owner_id is not null;
 create index if not exists idx_content_reports_decided_by
@@ -1453,6 +1733,76 @@ create policy "car_images_insert_via_own_car_or_admin"
       where cars.id = car_images.car_id
         and (cars.owner_id = auth.uid() or public.is_admin())
     )
+  );
+
+-- ─────────────────────────────────────────────────────────────
+-- 7e. A byte budget per account on the own-folder uploads (SEC-9).
+-- The bucket limits of section 2 cap one file. The INSERT policies of
+-- avatars (0006), car-images (0001), id-documents (0019) and car-insurance
+-- (0020) let an account put any NUMBER of files into its own folder, so a
+-- single account could fill the plan through the Storage API. Each policy
+-- now also asks that the folder holds less than the bucket's budget
+-- (storage_folder_bytes, section 2c; the file being uploaded is not counted,
+-- so the last upload may overshoot by one file). Sized on what the app
+-- uploads, with room for a failed clean-up:
+--   car-images     150 MB  photos resized to 1920 px (≈ 0.3–1 MB each; at
+--                          most 5 MB): ≈ 20 cars with 8 photos even at 1 MB
+--   avatars         15 MB  3 files at the 5 MB limit: the new avatar is
+--                          uploaded before the old one is removed
+--                          (avatar-manager.tsx → setAvatar), plus one whose
+--                          removal failed
+--   id-documents    50 MB  10 files at the 5 MB limit: the three photos of
+--                          the current verification, a full retake in flight
+--                          (refused uploads are removed by the form and the
+--                          server), and pre-pickup selfies and phone photos
+--                          the server stored in the folder (they count too)
+--   car-insurance   80 MB  10 files at the 8 MB limit: one policy per car,
+--                          the new one uploaded before the old one is removed
+-- An admin is exempt: the edit page uploads an admin's photos for anyone's
+-- car into the admin's own folder (photo-manager.tsx), and the add-a-car
+-- tool uploads there before moving the files to the owner. TO authenticated:
+-- an anonymous session never uploads to these buckets (the folder check
+-- needs auth.uid()), and storage_folder_bytes is not executable by anon.
+-- Names unchanged, so the SELECT and DELETE policies keep their pairs.
+-- ─────────────────────────────────────────────────────────────
+drop policy if exists "car_images_storage_owner_insert" on storage.objects;
+create policy "car_images_storage_owner_insert"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'car-images'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and (public.is_admin() or public.storage_folder_bytes('car-images') < 157286400)
+  );
+
+drop policy if exists "avatars_storage_owner_insert" on storage.objects;
+create policy "avatars_storage_owner_insert"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'avatars'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and (public.is_admin() or public.storage_folder_bytes('avatars') < 15728640)
+  );
+
+drop policy if exists "id_documents_owner_insert" on storage.objects;
+create policy "id_documents_owner_insert"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'id-documents'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and (public.is_admin() or public.storage_folder_bytes('id-documents') < 52428800)
+  );
+
+drop policy if exists "car_insurance_owner_insert" on storage.objects;
+create policy "car_insurance_owner_insert"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'car-insurance'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+    and (public.is_admin() or public.storage_folder_bytes('car-insurance') < 83886080)
   );
 
 

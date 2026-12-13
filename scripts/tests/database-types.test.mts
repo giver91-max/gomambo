@@ -212,4 +212,10 @@ test("the 0054 additions are in database.ts", () => {
   assert.match(TS, /Views: \{\s*profile_cards: \{\s*Row: ProfileCard;/);
   assert.match(TS, /referencedRelation: "profile_cards";/, "cars → profile_cards relationship");
   assert.match(TS, /Functions: \{\s*id_document_orphans: \{/);
+  for (const fn of ["storage_usage", "storage_photo_orphans"]) {
+    assert.match(TS, new RegExp(`\\n\\s{6}${fn}: \\{\\s*Args:`), `Functions.${fn}`);
+  }
+  for (const column of ["reporter_email_key", "receipt_skipped_at"]) {
+    assert.match(TS, new RegExp(`export type ContentReport = \\{[^}]*\\b${column}:`), `ContentReport.${column}`);
+  }
 });

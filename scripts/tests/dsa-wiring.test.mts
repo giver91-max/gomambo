@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DECISION_TEXT, type ModerationDecisionKind } from "../../src/lib/moderation-statement";
 import { SELFIE_RETENTION_ENABLED } from "../../src/lib/selfie-retention";
+import { ORPHAN_PHOTO_SWEEP_ENABLED } from "../../src/lib/storage-housekeeping";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const read = (rel: string) => readFileSync(join(ROOT, rel), "utf8");
@@ -92,8 +93,35 @@ test("the daily job: car documents, then selfie retention, then the admin digest
   assert.match(route, /\badminDigest,/);
 });
 
+test("the daily job: the orphaned-photo sweep and the storage total after the selfies, before the digest", () => {
+  const route = read("src/app/api/cron/daily/route.ts");
+  const at = (name: string) => route.indexOf(`step("${name}"`);
+  assert.ok(at("orphan-photos") > at("selfie-retention"), "orphan-photos not after selfie-retention");
+  assert.ok(at("storage-usage") > at("orphan-photos"), "storage-usage not after orphan-photos");
+  assert.ok(at("admin-digest") > at("storage-usage"), "admin-digest not after storage-usage");
+  assert.match(route, /\borphanPhotos,/);
+  assert.match(route, /\bstorageUsage,/);
+});
+
+test("the report form caps the receipts and counts mailboxes, not spellings", () => {
+  const action = read("src/app/zglos-naruszenie/actions.ts");
+  assert.match(action, /reportEmailKey\(value\.reporterEmail\)/);
+  assert.match(action, /"reporter_email_key"/);
+  assert.match(action, /receiptGateFor\(/);
+  assert.match(action, /receipt_skipped_at/);
+  // The old per-spelling lookups are gone.
+  assert.doesNotMatch(action, /eq\("reporter_email",/);
+});
+
 // A tripwire, not a rule: switch it together with SELFIE_RETENTION_ENABLED
 // once the owner has agreed to the first run and read the dry-run counts.
 test("the irreversible selfie deletion stays off until the owner agrees", () => {
   assert.equal(SELFIE_RETENTION_ENABLED, false);
+});
+
+// The same for the orphaned-photo sweep (avatars, car-images): switch it
+// together with ORPHAN_PHOTO_SWEEP_ENABLED once the owner has agreed to the
+// first run and read the dry-run count.
+test("the irreversible orphaned-photo sweep stays off until the owner agrees", () => {
+  assert.equal(ORPHAN_PHOTO_SWEEP_ENABLED, false);
 });

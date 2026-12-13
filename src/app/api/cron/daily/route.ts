@@ -13,6 +13,7 @@ import { ADMIN_DIGEST_MIN_AGE_HOURS, buildAdminDigest, type AdminDigestRow } fro
 import { moderationBodySuffix, moderationStatementHtml } from "@/lib/moderation-statement";
 import { recordModerationDecision } from "@/lib/moderation-log";
 import { runSelfieRetention } from "@/lib/selfie-retention-job";
+import { runOrphanPhotoSweep, runStorageUsageCheck } from "@/lib/storage-housekeeping-job";
 import type { IdentityVerificationStatus, PartnerStatus } from "@/types/database";
 
 // How long a Partner has to confirm before the request lapses. Nothing has
@@ -117,6 +118,14 @@ export async function GET(request: Request) {
   // SELFIE_RETENTION_ENABLED in lib/selfie-retention.ts, and while it is off
   // the step reads nothing and reports { enabled: false }.
   const selfiesPurged = await step("selfie-retention", () => runSelfieRetention(admin));
+  // Off until the owner agrees to the first, irreversible run, like the step
+  // above: ORPHAN_PHOTO_SWEEP_ENABLED in lib/storage-housekeeping.ts. While
+  // off it reads nothing and reports { enabled: false }.
+  const orphanPhotos = await step("orphan-photos", () => runOrphanPhotoSweep(admin));
+  // After the deletions, so the total is what is left: past 700 MB of the
+  // plan's 1 GB the admin inbox gets a mail (each account has its own budget,
+  // but many accounts together can still fill the plan).
+  const storageUsage = await step("storage-usage", () => runStorageUsageCheck(admin, today, ADMIN_ALERT_EMAIL));
   // Last, so it sees the queues as the steps above left them.
   const adminDigest = await step("admin-digest", () => runAdminDigest(admin, today));
 
@@ -131,6 +140,8 @@ export async function GET(request: Request) {
     deposits,
     carDocuments,
     selfiesPurged,
+    orphanPhotos,
+    storageUsage,
     adminDigest,
     ...(failed.length > 0 ? { failed: failed.map((f) => f.name) } : {}),
   };

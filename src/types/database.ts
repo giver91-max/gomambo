@@ -708,6 +708,11 @@ export type ContentReport = {
   receipt_sent_at: string | null;
   decision_sent_at: string | null;
   created_at: string;
+  // The address as the limits count it (lower case, no +tag, Gmail without
+  // dots): filled by the database from reporter_email (0054).
+  reporter_email_key: string | null;
+  // The receipt was held back by a sending cap; the report itself is kept.
+  receipt_skipped_at: string | null;
 };
 
 // DSA art. 17: the register of moderation decisions sent with a statement of
@@ -1307,6 +1312,18 @@ export type Database = {
       // the service role only; used by the daily selfie-retention step.
       id_document_orphans: {
         Args: { min_age?: string };
+        Returns: { name: string }[];
+      };
+      // What the whole project stores, per bucket (0054). Service role only;
+      // the daily storage-usage step.
+      storage_usage: {
+        Args: Record<string, never>;
+        Returns: { bucket: string; files: number; bytes: number }[];
+      };
+      // Avatars and car photos nothing points at (0054). Service role only;
+      // the daily orphan-photos step, off until ORPHAN_PHOTO_SWEEP_ENABLED.
+      storage_photo_orphans: {
+        Args: { target_bucket: string; min_age?: string };
         Returns: { name: string }[];
       };
     };

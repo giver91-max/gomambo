@@ -155,7 +155,7 @@ export function PhotoManager({
     setRemovingId(photo.id);
     startTransition(async () => {
       try {
-        const result = await removeCarPhoto(carId, photo.id, photo.storagePath);
+        const result = await removeCarPhoto(carId, photo.id);
         if (!result || result.error) {
           setError(result?.error ?? CONNECTION_FAILED);
         } else {

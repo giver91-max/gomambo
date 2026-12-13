@@ -216,7 +216,11 @@ function ReportCard({ report, followUps }: { report: ContentReport; followUps: M
         </p>
         <p>
           Potwierdzenie odbioru:{" "}
-          {report.receipt_sent_at ? `wysłane ${formatDateTimePl(report.receipt_sent_at)}` : "nie wysłano"}
+          {report.receipt_sent_at
+            ? `wysłane ${formatDateTimePl(report.receipt_sent_at)}`
+            : report.receipt_skipped_at
+              ? `wstrzymane przez limit wysyłki (${formatDateTimePl(report.receipt_skipped_at)}) — w razie potrzeby odpowiedz ręcznie`
+              : "nie wysłano"}
         </p>
         {report.target_url && (
           <p className="break-all">

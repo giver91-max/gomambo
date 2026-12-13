@@ -24,10 +24,15 @@ import {
   type ModerationDecisionKind,
 } from "../../src/lib/moderation-statement";
 import {
+  RECEIPTS_PER_HOUR,
+  RECEIPTS_PER_MAILBOX_PER_DAY,
   REPORT_CATEGORIES,
   REPORT_DECISIONS,
   isGomamboUrl,
+  isSameOtherReport,
   parseContentReportForm,
+  receiptGate,
+  reportEmailKey,
   reportReference,
 } from "../../src/lib/content-report-rules";
 
@@ -189,4 +194,41 @@ test("(9) the in-app suffix names the ground and the appeal address", () => {
   assert.ok(suffix.includes("kontakt@gomambo.pl"));
   assert.equal(withPeriod(" Brak dokumentu "), "Brak dokumentu.");
   assert.equal(withPeriod("Brak dokumentu!"), "Brak dokumentu!");
+});
+
+// The same cases are asserted against public.report_email_key in the dry
+// run of 0054 (dsa-reporting T10): the two must agree.
+test("(10) one key per mailbox: case, +tags and Gmail dots do not make a new one", () => {
+  assert.equal(reportEmailKey("Jan.Kowalski+spam@GoogleMail.com"), "jankowalski@gmail.com");
+  assert.equal(reportEmailKey("j.a.n.kowalski@gmail.com"), "jankowalski@gmail.com");
+  assert.equal(reportEmailKey("  JAN@Example.PL "), "jan@example.pl");
+  assert.equal(reportEmailKey("\tJan@Example.PL\r\n"), "jan@example.pl");
+  // Dots matter outside Gmail; the +tag goes everywhere.
+  assert.equal(reportEmailKey("jan.kowalski+1@example.com"), "jan.kowalski@example.com");
+  assert.equal(reportEmailKey("jan.kowalski+2@example.com"), reportEmailKey("Jan.Kowalski@example.com"));
+  // A local part that starts with "+" is kept whole.
+  assert.equal(reportEmailKey("+abc@example.com"), "+abc@example.com");
+  assert.equal(reportEmailKey(""), null);
+  assert.equal(reportEmailKey(null), null);
+  assert.equal(reportEmailKey("bez-malpy"), "bez-malpy");
+});
+
+test("(11) the receipt caps: overall per hour, then per mailbox per day", () => {
+  assert.equal(RECEIPTS_PER_HOUR, 30);
+  assert.equal(RECEIPTS_PER_MAILBOX_PER_DAY, 5);
+  assert.equal(receiptGate({ sentLastHour: 0, sentToMailboxToday: 0 }), "send");
+  assert.equal(receiptGate({ sentLastHour: 29, sentToMailboxToday: 4 }), "send");
+  assert.equal(receiptGate({ sentLastHour: 30, sentToMailboxToday: 0 }), "hourly_cap");
+  assert.equal(receiptGate({ sentLastHour: 0, sentToMailboxToday: 5 }), "mailbox_cap");
+  assert.equal(receiptGate({ sentLastHour: 31, sentToMailboxToday: 9 }), "hourly_cap");
+});
+
+test("(12) a repeat of \"other\" content: the same link, or without one the same description", () => {
+  const earlier = { target_url: "https://www.gomambo.pl/auta/x", explanation: "Opis pierwszy, dość długi." };
+  assert.equal(isSameOtherReport(earlier, { contentUrl: "https://www.gomambo.pl/auta/x", explanation: "Inny opis." }), true);
+  assert.equal(isSameOtherReport(earlier, { contentUrl: "https://www.gomambo.pl/auta/y", explanation: earlier.explanation }), false);
+  const noLink = { target_url: null, explanation: "Opis bez linku, dość długi." };
+  assert.equal(isSameOtherReport(noLink, { contentUrl: null, explanation: " Opis bez linku, dość długi. " }), true);
+  assert.equal(isSameOtherReport(noLink, { contentUrl: null, explanation: "Zupełnie inna treść zgłoszenia." }), false);
+  assert.equal(isSameOtherReport(earlier, { contentUrl: null, explanation: earlier.explanation }), false);
 });

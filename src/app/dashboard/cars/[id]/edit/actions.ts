@@ -22,6 +22,7 @@ import {
   type ModerationGround,
 } from "@/lib/moderation-statement";
 import { existingContentReportId, recordModerationDecision } from "@/lib/moderation-log";
+import { isCarUploadPath, isDeletableCarFilePath } from "@/lib/car-file-paths";
 import {
   isAwaitingOwnerStatement,
   PARTNER_INACTIVE_REASON,
@@ -333,17 +334,24 @@ export async function updateCarDetails(
   const { data: saved, error } = await writeCar();
   if (error) {
     if (currentPrivate) {
-      // Back as it was, through the same writer, so the database records
-      // nothing new: the statement's author and source come back with it.
+      // Back as it was, through the same writer. The statement is written
+      // back only when this save made it (an admin's own car, null before):
+      // an admin session changing any of its columns is recorded by the
+      // database as a new statement by that admin (0054), so the statement
+      // is never touched when it was not part of the save.
       await writer
         .from("car_private")
         .update({
           registration_number: currentPrivate.registration_number,
           insurance_valid_until: currentPrivate.insurance_valid_until,
           inspection_valid_until: currentPrivate.inspection_valid_until,
-          rental_right_confirmed_at: currentPrivate.rental_right_confirmed_at,
-          rental_right_confirmed_by: currentPrivate.rental_right_confirmed_by,
-          rental_right_source: currentPrivate.rental_right_source,
+          ...(documentUpdate.rental_right_confirmed_at !== undefined
+            ? {
+                rental_right_confirmed_at: currentPrivate.rental_right_confirmed_at,
+                rental_right_confirmed_by: currentPrivate.rental_right_confirmed_by,
+                rental_right_source: currentPrivate.rental_right_source,
+              }
+            : {}),
         })
         .eq("car_id", carId);
     }
@@ -373,6 +381,13 @@ export async function setCarInsuranceDocument(
     return { error: "Nie masz dostępu do tego ogłoszenia." };
   }
 
+  // The path comes from the browser, and an owner's save is written with
+  // the service role: only a file uploaded for this car into its owner's
+  // folder (insurance-manager.tsx), never somebody else's.
+  if (!isCarUploadPath(path, car.owner_id, carId)) {
+    return { error: "Nieprawidłowa ścieżka pliku. Odśwież stronę i wgraj polisę ponownie." };
+  }
+
   const admin = createAdminClient();
   const { data: existing } = await admin
     .from("car_private")
@@ -392,7 +407,11 @@ export async function setCarInsuranceDocument(
     };
   }
 
-  if (existing?.insurance_document_path && existing.insurance_document_path !== path) {
+  if (
+    existing?.insurance_document_path &&
+    existing.insurance_document_path !== path &&
+    isDeletableCarFilePath(existing.insurance_document_path, carId)
+  ) {
     await supabase.storage.from("car-insurance").remove([existing.insurance_document_path]);
   }
 
@@ -414,6 +433,15 @@ export async function addCarPhoto(
   if (!user) redirect("/login");
   if (!car) {
     return { error: "Nie masz dostępu do tego ogłoszenia." };
+  }
+
+  // The path comes from the browser: only a file uploaded for this car into
+  // the caller's own folder (photo-manager.tsx uploads to `${user.id}/${carId}/`,
+  // an admin's too). Deleting the car or the account deletes the files its
+  // rows name, so a foreign path here would let anyone remove another
+  // owner's photo. The database checks the same (0054, car_file_path_allowed).
+  if (!isCarUploadPath(path, user.id, carId)) {
+    return { error: "Nieprawidłowa ścieżka zdjęcia. Odśwież stronę i dodaj zdjęcie ponownie." };
   }
 
   // The new row's id goes back to the photo manager: removing a photo added
@@ -444,10 +472,14 @@ export async function addCarPhoto(
   return { error: null, imageId: inserted.id, backToReview };
 }
 
+/**
+ * Removes one photo row and then its file: the file the deleted row named,
+ * never a path the browser sends (it used to delete whatever path came with
+ * the call).
+ */
 export async function removeCarPhoto(
   carId: string,
-  imageId: string,
-  storagePath: string
+  imageId: string
 ): Promise<{ error: string | null; backToReview?: boolean }> {
   const { supabase, user, car, isAdmin } = await requireOwnedCar(carId);
   if (!user) redirect("/login");
@@ -457,17 +489,21 @@ export async function removeCarPhoto(
 
   // The row first, then the file: a failed delete must not leave the
   // listing pointing at a file that is already gone.
-  const { error } = await supabase
+  const { data: deleted, error } = await supabase
     .from("car_images")
     .delete()
     .eq("id", imageId)
-    .eq("car_id", carId);
+    .eq("car_id", carId)
+    .select("storage_path");
   if (error) {
     return {
       error: carWriteErrorMessage(error, "Nie udało się usunąć zdjęcia. Spróbuj ponownie.", "removeCarPhoto failed"),
     };
   }
-  await supabase.storage.from("car-images").remove([storagePath]);
+  const paths = (deleted ?? []).map((row) => row.storage_path).filter((p) => isDeletableCarFilePath(p, carId));
+  if (paths.length > 0) {
+    await supabase.storage.from("car-images").remove(paths);
+  }
 
   const backToReview = !isAdmin && (await wentBackToReview(carId, car.status));
   if (backToReview) await emailCarBackToReview(carId, user, "zdjęcia (usunięte)");
@@ -533,8 +569,11 @@ async function deleteCarCore(carId: string, moderation?: CarRemovalModeration): 
     .select("storage_path")
     .eq("car_id", carId);
 
-  if (images && images.length > 0) {
-    await supabase.storage.from("car-images").remove(images.map((i) => i.storage_path));
+  // Only this car's own files (<folder>/<car id>/<file>): a row that names
+  // another car's photo must not get it deleted.
+  const imagePaths = (images ?? []).map((i) => i.storage_path).filter((p) => isDeletableCarFilePath(p, carId));
+  if (imagePaths.length > 0) {
+    await supabase.storage.from("car-images").remove(imagePaths);
   }
 
   const { error } = await supabase.from("cars").delete().eq("id", carId);

@@ -8,8 +8,12 @@ import { sendNotificationEmail } from "@/lib/email";
 import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
 import {
+  REPORTS_PER_HOUR,
   REPORT_CATEGORIES,
+  isSameOtherReport,
   parseContentReportForm,
+  receiptGate,
+  reportEmailKey,
   reportReference,
 } from "@/lib/content-report-rules";
 import {
@@ -23,14 +27,12 @@ export type ContentReportState = {
   error: string | null;
   success?: boolean;
   reference?: string;
-  receipt?: "sent" | "failed" | "none" | "duplicate";
+  receipt?: "sent" | "failed" | "none" | "duplicate" | "skipped";
 };
 
 const SEND_FAILED =
   "Nie udało się wysłać zgłoszenia. Spróbuj ponownie za chwilę albo napisz na kontakt@gomambo.pl.";
 
-/** Reports one account or one e-mail address may send per hour. */
-const REPORTS_PER_HOUR = 10;
 /** Alert mails to the admin per hour; above it the queue entry alone remains. */
 const ADMIN_MAILS_PER_HOUR = 20;
 const HOUR_MS = 3_600_000;
@@ -93,49 +95,84 @@ export async function submitContentReport(
 
   const now = Date.now();
   const hourAgo = new Date(now - HOUR_MS).toISOString();
+  const dayAgo = new Date(now - DAY_MS).toISOString();
 
-  // The hourly limit, per account, or per address for someone signed out.
-  // Anonymous reports without an address are held back by reCAPTCHA alone.
-  if (user || value.reporterEmail) {
-    let recent = admin
+  // Who the limits count: the mailbox the receipt would go to (one key for
+  // every spelling of it: lower case, no +tag, Gmail without dots), and for
+  // someone signed in also the account — its e-mail field is editable, so
+  // the account alone would let one person reach any number of mailboxes,
+  // and the mailbox alone would let one account report without limit.
+  // Anonymous reports without an address get no receipt and are held back
+  // by reCAPTCHA alone.
+  const emailKey = reportEmailKey(value.reporterEmail);
+  const who: { column: "reporter_email_key" | "reporter_id"; value: string }[] = [
+    ...(emailKey ? [{ column: "reporter_email_key" as const, value: emailKey }] : []),
+    ...(user ? [{ column: "reporter_id" as const, value: user.id }] : []),
+  ];
+
+  // The hourly limit, for each of them.
+  for (const { column, value: id } of who) {
+    const { count, error } = await admin
       .from("content_reports")
       .select("id", { count: "exact", head: true })
+      .eq(column, id)
       .gte("created_at", hourAgo);
-    recent = user ? recent.eq("reporter_id", user.id) : recent.eq("reporter_email", value.reporterEmail!);
-    const { count, error } = await recent;
     if (error) {
       console.error("[content-report] limit check failed", { code: error.code, message: error.message });
       return { error: SEND_FAILED };
     }
     if ((count ?? 0) >= REPORTS_PER_HOUR) {
       return {
-        error:
-          "W ciągu ostatniej godziny wysłano już 10 zgłoszeń. Spróbuj ponownie później albo napisz na kontakt@gomambo.pl.",
+        error: `W ciągu ostatniej godziny wysłano już ${REPORTS_PER_HOUR} zgłoszeń. Spróbuj ponownie później albo napisz na kontakt@gomambo.pl.`,
       };
     }
   }
 
   // The same person reporting the same content again within a day while the
   // first report is still open: no second row and no second round of mails.
-  if (target.targetId && (user || value.reporterEmail)) {
-    let duplicate = admin
-      .from("content_reports")
-      .select("id")
-      .eq("target_type", target.targetType)
-      .eq("target_id", target.targetId)
-      .neq("status", "closed")
-      .gte("created_at", new Date(now - DAY_MS).toISOString())
-      .limit(1);
-    duplicate = user
-      ? duplicate.eq("reporter_id", user.id)
-      : duplicate.eq("reporter_email", value.reporterEmail!);
-    const { data: dup, error } = await duplicate.maybeSingle();
-    if (error) {
-      console.error("[content-report] duplicate check failed", { code: error.code, message: error.message });
-      return { error: SEND_FAILED };
+  // "Other" content has no id: the same link, or without one the same
+  // description, is the same content (isSameOtherReport).
+  for (const { column, value: id } of who) {
+    let duplicateId: string | null = null;
+    if (target.targetId) {
+      const { data, error } = await admin
+        .from("content_reports")
+        .select("id")
+        .eq(column, id)
+        .eq("target_type", target.targetType)
+        .eq("target_id", target.targetId)
+        .neq("status", "closed")
+        .gte("created_at", dayAgo)
+        .limit(1)
+        .maybeSingle();
+      if (error) {
+        console.error("[content-report] duplicate check failed", { code: error.code, message: error.message });
+        return { error: SEND_FAILED };
+      }
+      duplicateId = data?.id ?? null;
+    } else {
+      // At most REPORTS_PER_HOUR × 24 rows a day per key; compared here, so
+      // a 5000-character description never goes into a query string.
+      const { data, error } = await admin
+        .from("content_reports")
+        .select("id, target_url, explanation")
+        .eq(column, id)
+        .eq("target_type", "other")
+        .neq("status", "closed")
+        .gte("created_at", dayAgo)
+        .order("created_at", { ascending: false })
+        .limit(REPORTS_PER_HOUR * 24);
+      if (error) {
+        console.error("[content-report] duplicate check failed", { code: error.code, message: error.message });
+        return { error: SEND_FAILED };
+      }
+      duplicateId =
+        (data ?? []).find((row) =>
+          isSameOtherReport(row, { contentUrl: target.url, explanation: value.explanation })
+        )?.id ?? null;
     }
-    if (dup) {
-      return { error: null, success: true, reference: reportReference(dup.id), receipt: "duplicate" };
+    if (duplicateId) {
+      return { error: null, success: true, reference: reportReference(duplicateId), receipt: "duplicate" };
     }
   }
 
@@ -153,6 +190,8 @@ export async function submitContentReport(
       reporter_id: user?.id ?? null,
       reporter_name: value.reporterName,
       reporter_email: value.reporterEmail,
+      // The database fills the same value itself (report_email_key, 0054).
+      reporter_email_key: emailKey,
       good_faith_confirmed: true,
     })
     .select("id, created_at")
@@ -166,21 +205,35 @@ export async function submitContentReport(
   const categoryLabel = REPORT_CATEGORIES[value.category];
 
   let receipt: ContentReportState["receipt"] = "none";
-  if (value.reporterEmail) {
-    const sent = await sendReportReceipt({
-      to: value.reporterEmail,
-      reference,
-      label: target.label,
-      categoryLabel,
-      createdAt: inserted.created_at,
-    });
-    receipt = sent ? "sent" : "failed";
-    if (sent) {
+  if (value.reporterEmail && emailKey) {
+    // Anyone can type any address into the form, so the receipts are capped
+    // on their own: overall per hour, and per mailbox per day. Past a cap
+    // the report is kept (and reaches the admin) but no receipt goes out.
+    const gate = await receiptGateFor(admin, emailKey, hourAgo, dayAgo);
+    if (gate === "send") {
+      const sent = await sendReportReceipt({
+        to: value.reporterEmail,
+        reference,
+        label: target.label,
+        categoryLabel,
+        createdAt: inserted.created_at,
+      });
+      receipt = sent ? "sent" : "failed";
+      if (sent) {
+        const { error } = await admin
+          .from("content_reports")
+          .update({ receipt_sent_at: new Date().toISOString() })
+          .eq("id", inserted.id);
+        if (error) console.error("[content-report] receipt stamp failed", { code: error.code, message: error.message });
+      }
+    } else {
+      receipt = "skipped";
+      console.warn("[content-report] receipt held back", { cap: gate });
       const { error } = await admin
         .from("content_reports")
-        .update({ receipt_sent_at: new Date().toISOString() })
+        .update({ receipt_skipped_at: new Date().toISOString() })
         .eq("id", inserted.id);
-      if (error) console.error("[content-report] receipt stamp failed", { code: error.code, message: error.message });
+      if (error) console.error("[content-report] receipt skip stamp failed", { code: error.code, message: error.message });
     }
   }
 
@@ -224,4 +277,36 @@ export async function submitContentReport(
   revalidatePath("/admin/naruszenia");
   revalidatePath("/admin");
   return { error: null, success: true, reference, receipt };
+}
+
+/**
+ * Which receipt cap, if any, holds this one back: the receipts sent in the
+ * last hour to anyone, and in the last day to this mailbox. A failed count
+ * holds the receipt back too: a missing receipt is a smaller harm than an
+ * uncapped one.
+ */
+async function receiptGateFor(
+  admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
+  emailKey: string,
+  hourAgo: string,
+  dayAgo: string
+): Promise<ReturnType<typeof receiptGate>> {
+  const [lastHour, mailboxToday] = await Promise.all([
+    admin
+      .from("content_reports")
+      .select("id", { count: "exact", head: true })
+      .gte("receipt_sent_at", hourAgo),
+    admin
+      .from("content_reports")
+      .select("id", { count: "exact", head: true })
+      .eq("reporter_email_key", emailKey)
+      .gte("receipt_sent_at", dayAgo),
+  ]);
+  if (lastHour.error || mailboxToday.error) {
+    console.error("[content-report] receipt cap check failed", {
+      message: lastHour.error?.message ?? mailboxToday.error?.message,
+    });
+    return "hourly_cap";
+  }
+  return receiptGate({ sentLastHour: lastHour.count ?? 0, sentToMailboxToday: mailboxToday.count ?? 0 });
 }

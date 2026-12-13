@@ -28,6 +28,8 @@ const RECEIPT_TEXT: Record<NonNullable<ContentReportState["receipt"]>, string> =
     "Nie udało się wysłać potwierdzenia na podany adres, ale zgłoszenie do nas dotarło. O decyzji spróbujemy poinformować Cię mailem.",
   none: "Nie podano adresu e-mail, więc nie wyślemy potwierdzenia ani informacji o decyzji — zgłoszenie i tak sprawdzimy.",
   duplicate: "To zgłoszenie już do nas dotarło i czeka na rozpatrzenie — nie trzeba wysyłać go ponownie.",
+  skipped:
+    "Zgłoszenie do nas dotarło i je sprawdzimy. Potwierdzenia mailem tym razem nie wysłaliśmy, bo na ten adres lub ogólnie poszło ostatnio wiele takich wiadomości — zapisz numer zgłoszenia powyżej. O decyzji poinformujemy na podany adres.",
 };
 
 export function ContentReportForm({

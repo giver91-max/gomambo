@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { DEPOSIT_HELD_STATES } from "@/lib/deposit";
+import { isDeletableCarFilePath, isOwnAvatarPath } from "@/lib/car-file-paths";
 
 // What a company is set to when it cannot be deleted with its last member
 // (see below). The company sees nothing — it has no members left — so this
@@ -177,20 +178,25 @@ export async function purgeUserDataAndDeleteAccount(
     }
   }
 
-  if (profile?.avatar_path) {
+  // The stored paths are removed with the service role, which deletes any
+  // file it is told to — and a session can write profiles.avatar_path, and
+  // (before 0054) any car photo or policy path. So only this account's own
+  // avatar folder and each car's own files (<folder>/<car id>/<file>) go: a
+  // row naming somebody else's file must not get it deleted.
+  if (isOwnAvatarPath(profile?.avatar_path, userId)) {
     await admin.storage.from("avatars").remove([profile.avatar_path]);
   }
 
   for (const car of cars ?? []) {
     const { data: images } = await admin.from("car_images").select("storage_path").eq("car_id", car.id);
-    const imagePaths = (images ?? []).map((i) => i.storage_path);
+    const imagePaths = (images ?? []).map((i) => i.storage_path).filter((p) => isDeletableCarFilePath(p, car.id));
     if (imagePaths.length > 0) {
       await admin.storage.from("car-images").remove(imagePaths);
     }
     const carPrivate = car.car_private as unknown as {
       insurance_document_path: string | null;
     } | null;
-    if (carPrivate?.insurance_document_path) {
+    if (isDeletableCarFilePath(carPrivate?.insurance_document_path, car.id)) {
       await admin.storage.from("car-insurance").remove([carPrivate.insurance_document_path]);
     }
   }

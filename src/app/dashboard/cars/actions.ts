@@ -14,6 +14,7 @@ import {
   parseCarDocumentsForm,
   parseCarListingForm,
 } from "@/lib/car-form";
+import { isCarUploadPath } from "@/lib/car-file-paths";
 import type { Database } from "@/types/database";
 
 export type CarFormState = { error: string | null };
@@ -21,8 +22,6 @@ export type CarDraftResult = { error: string | null; carId?: string };
 
 const MAX_IMAGES = 8;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// What new-car-form.tsx names an upload: a random UUID and a short extension.
-const UPLOADED_FILE_RE = /^[0-9a-f-]{36}\.[a-z0-9]{1,5}$/i;
 
 const SAVE_FAILED =
   "Nie udało się zapisać auta. Spróbuj ponownie za chwilę — jeśli błąd się powtarza, napisz do nas na kontakt@gomambo.pl.";
@@ -105,11 +104,7 @@ export async function createCar(
 
   // The paths come from the browser: only files in this owner's folder for
   // this very car may be attached, never somebody else's.
-  const folder = `${user.id}/${carId}`;
-  const inFolder = (path: unknown) =>
-    typeof path === "string" &&
-    path.startsWith(`${folder}/`) &&
-    UPLOADED_FILE_RE.test(path.slice(folder.length + 1));
+  const inFolder = (path: unknown) => isCarUploadPath(path, user.id, carId);
   if (
     typeof carId !== "string" ||
     !UUID_RE.test(carId) ||

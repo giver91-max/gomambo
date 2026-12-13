@@ -36,6 +36,20 @@ test("storageRejection recognises both shapes of a 413 and a 415", () => {
   assert.equal(storageRejection({ status: 415 }), "bad_type");
 });
 
+test("a refusal by the upload policy is the folder's byte budget (0054, 7e)", () => {
+  const refusal = {
+    statusCode: "403",
+    error: "Unauthorized",
+    message: "new row violates row-level security policy",
+  };
+  assert.equal(storageRejection(refusal), "over_quota");
+  const message = uploadRefusalMessage(refusal, { fileName: "auto.jpg", maxMb: 5, accepts: "photo" });
+  assert.ok(message);
+  assert.ok(message.includes("auto.jpg"));
+  assert.ok(message.includes("kontakt@gomambo.pl"));
+  assert.doesNotMatch(message, /ł[ae]ś(?!\p{L})/iu);
+});
+
 test("storageRejection leaves everything else to the caller", () => {
   assert.equal(storageRejection({ message: "Failed to fetch" }), null);
   assert.equal(storageRejection(null), null);

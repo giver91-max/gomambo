@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/server";
 import { authErrorMessage } from "@/app/(auth)/auth-errors";
 import { hasVerifiedFactor } from "@/lib/admin-mfa";
 import { isSmsConfigured } from "@/lib/sms";
+import { isOwnAvatarPath } from "@/lib/car-file-paths";
 import type { Database } from "@/types/database";
 
 export type ProfileState = { error: string | null; success?: boolean };
@@ -232,6 +233,12 @@ export async function updateNotificationPrefs(
 
 export async function setAvatar(path: string): Promise<{ error: string | null }> {
   const { supabase, user } = await requireUser();
+
+  // Only a file in the account's own folder (avatar-manager.tsx): deleting
+  // the account removes the stored avatar with the service role.
+  if (!isOwnAvatarPath(path, user.id)) {
+    return { error: "Nieprawidłowa ścieżka zdjęcia. Odśwież stronę i spróbuj ponownie." };
+  }
 
   const { data: profile } = await supabase
     .from("profiles")
