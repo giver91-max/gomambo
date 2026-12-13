@@ -49,8 +49,9 @@ export function WithdrawBiometricButton({ userId }: { userId: string }) {
         <AlertDialogHeader>
           <AlertDialogTitle>Wycofać zgodę biometryczną tej osoby?</AlertDialogTitle>
           <AlertDialogDescription>
-            Selfie i wyniki porównań zostaną usunięte, weryfikacja przejdzie w stan „do
-            powtórzenia”, a prywatne auta zostaną wstrzymane. Użytkownik dostanie e-mail z
+            Selfie i wyniki porównań zostaną usunięte. Weryfikacja zatwierdzona albo czekająca
+            na sprawdzenie przejdzie w stan „do powtórzenia”, a opublikowane prywatne auta
+            zostaną wstrzymane; odrzucona pozostanie odrzucona. Użytkownik dostanie e-mail z
             potwierdzeniem.
           </AlertDialogDescription>
         </AlertDialogHeader>

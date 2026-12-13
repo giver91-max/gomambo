@@ -9,6 +9,7 @@ import { SelfieCapture } from "@/components/selfie-capture";
 import {
   claimHandoff,
   finalizeHandoff,
+  restartHandoffWithoutConsent,
   retrySelfieVerification,
   sendHandoffCode,
   uploadHandoffPhoto,
@@ -76,12 +77,15 @@ export function HandoffPhoneFlow({
   initialStatus,
   maskedEmail,
   savedPhotos,
+  photosCheckedWithConsent,
 }: {
   token: string;
   initialStatus: HandoffStatus;
   maskedEmail: string;
   /** Which photos the session already holds when the page loads. */
   savedPhotos: { front: boolean; back: boolean; selfie: boolean };
+  /** Those photos were already checked by AWS Rekognition with the biometric consent. */
+  photosCheckedWithConsent: boolean;
 }) {
   const [step, setStep] = useState<Step>(stepFromStatus(initialStatus));
   // Where the steps pick up after the consent screen. A reload — the camera
@@ -98,6 +102,8 @@ export function HandoffPhoneFlow({
       : !savedPhotos.selfie || initialStatus !== "photos_uploaded"
         ? "selfie"
         : "finalize";
+  // Never ticked in advance, not even after a reload of a session whose
+  // photos were checked with the consent: a consent is an active act.
   const [consentGiven, setConsentGiven] = useState(false);
   // Whether the consent screen was passed in this page view. A reloaded
   // finished session never shows it, so its retry must not send the
@@ -330,6 +336,11 @@ export function HandoffPhoneFlow({
   }
 
   if (step === "consent") {
+    // Going on without the consent after photos were checked with it removes
+    // them (restartHandoffWithoutConsent): the photos a human then reviews
+    // never went to AWS, as the final screen says.
+    const restartWithoutConsent = photosCheckedWithConsent && !consentGiven;
+    const startAt = restartWithoutConsent ? "front" : resumeAt;
     return (
       <div className="flex flex-col items-center gap-4 text-center">
         <h1 className="text-2xl font-bold">Porównanie twarzy — zgoda (dobrowolna)</h1>
@@ -343,6 +354,7 @@ export function HandoffPhoneFlow({
           <input
             type="checkbox"
             checked={consentGiven}
+            disabled={isPending}
             onChange={(e) => setConsentGiven(e.target.checked)}
             className="mt-1 size-5 shrink-0 rounded border-input"
           />
@@ -358,11 +370,19 @@ export function HandoffPhoneFlow({
             <li key={detail}>{detail}</li>
           ))}
         </ul>
-        {resumeAt !== "front" && (
+        {photosCheckedWithConsent && (
           <p className="text-sm text-muted-foreground">
-            {resumeAt === "back"
+            Zdjęcia zrobione wcześniej w tej sesji zostały już sprawdzone automatycznie (Amazon
+            Rekognition) za Twoją zgodą.
+            {restartWithoutConsent &&
+              " Jeśli przejdziesz dalej bez porównania twarzy, usuniemy je i zrobisz je od nowa — nowych zdjęć nie wyślemy do Amazon Web Services."}
+          </p>
+        )}
+        {startAt !== "front" && (
+          <p className="text-sm text-muted-foreground">
+            {startAt === "back"
               ? "Przód prawa jazdy jest już zapisany — zaczniesz od tyłu."
-              : resumeAt === "selfie"
+              : startAt === "selfie"
                 ? "Oba zdjęcia prawa jazdy są już zapisane — zostało selfie."
                 : "Wszystkie zdjęcia są już zapisane — dokończymy weryfikację."}
           </p>
@@ -374,6 +394,23 @@ export function HandoffPhoneFlow({
           className="w-full"
           disabled={isPending}
           onClick={() => {
+            if (restartWithoutConsent) {
+              setError(null);
+              startTransition(async () => {
+                try {
+                  const result = await restartHandoffWithoutConsent(token);
+                  if (result.error) {
+                    setError(result.error);
+                    return;
+                  }
+                  setConsentChosen(true);
+                  setStep("front");
+                } catch (err) {
+                  setError(toErrorMessage(err));
+                }
+              });
+              return;
+            }
             setConsentChosen(true);
             if (resumeAt !== "finalize") {
               setStep(resumeAt);
@@ -385,7 +422,11 @@ export function HandoffPhoneFlow({
             runFinalize(true);
           }}
         >
-          {consentGiven ? "Dalej" : "Dalej bez porównania twarzy"}
+          {consentGiven
+            ? "Dalej"
+            : isPending && restartWithoutConsent
+              ? "Usuwanie zdjęć…"
+              : "Dalej bez porównania twarzy"}
         </Button>
       </div>
     );

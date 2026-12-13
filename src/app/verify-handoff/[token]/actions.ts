@@ -48,11 +48,35 @@ const ALREADY_VERIFIED_MESSAGE =
   "Twoja tożsamość została już zweryfikowana — te zdjęcia nie są potrzebne. Możesz zamknąć tę stronę.";
 const TOO_MANY_CODES_MESSAGE =
   "Wysłaliśmy już wiele kodów w krótkim czasie. Spróbuj ponownie za godzinę albo dodaj zdjęcia z formularza w profilu.";
+// A page that skipped the consent screen's restart (an old tab, a hand-made
+// request) asking to go on without the consent while the session holds
+// photos already checked with it. A refresh shows the screen that restarts.
+const CHECKED_WITH_CONSENT_MESSAGE =
+  "Zdjęcia z tej sesji sprawdziliśmy już automatycznie za Twoją zgodą. Odśwież stronę — bez porównania twarzy zrobisz je od nowa.";
 
 // Across ALL of a user's sessions: the per-session limits below reset with
 // every new code, and each code is an e-mail through the same Resend account
 // that delivers every other GoMambo mail (lib/email.ts).
 const USER_CODE_SENDS_PER_HOUR = 10;
+
+/**
+ * Whether the session holds photos that went to AWS Rekognition with the
+ * biometric consent. biometric_consent is the consent of the latest photo,
+ * and that is enough: within one page view the consent does not change, and
+ * a page view going on without it after consented photos starts with
+ * restartHandoffWithoutConsent, which removes them all.
+ */
+function holdsPhotosCheckedWithConsent(
+  handoff: Pick<
+    IdentityVerificationHandoff,
+    "biometric_consent" | "document_front_path" | "document_back_path" | "selfie_path"
+  >
+): boolean {
+  return (
+    handoff.biometric_consent === true &&
+    !!(handoff.document_front_path || handoff.document_back_path || handoff.selfie_path)
+  );
+}
 
 /** Why photos can no longer be sent to this session, in words the person can act on. */
 function inactiveMessage(status: IdentityVerificationHandoff["status"]): string {
@@ -242,6 +266,12 @@ export async function uploadHandoffPhoto(
     return { error: inactiveMessage(handoff.status) };
   }
 
+  // Without the consent, the photos a human reviews must never have gone to
+  // AWS — the final screen says so.
+  if (!withConsent && holdsPhotosCheckedWithConsent(handoff)) {
+    return { error: CHECKED_WITH_CONSENT_MESSAGE };
+  }
+
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Brak zdjęcia." };
 
@@ -263,6 +293,17 @@ export async function uploadHandoffPhoto(
       handoffId: handoff.id,
     });
     if (!claim.ok) return { error: identityCheckMessage("phone_photo", claim.reason) };
+    // The consent history gets its line before the first photo of the session
+    // reaches AWS, not only at finalize: a session may never get that far, or
+    // go on without the consent after a reload. Repeated only until a photo
+    // is stored with the consent.
+    if (handoff.biometric_consent !== true) {
+      await recordConsentEvent(admin, {
+        userId: handoff.user_id,
+        action: "granted",
+        context: "identity_phone",
+      });
+    }
   }
 
   // Catch an obviously unusable shot (no face, or two people in frame)
@@ -363,6 +404,74 @@ export async function uploadHandoffPhoto(
       .eq("id", handoff.id);
   }
 
+  return { error: null };
+}
+
+/**
+ * Going on WITHOUT the biometric consent after photos of this session were
+ * already checked by AWS Rekognition with it. A reload shows the consent
+ * screen again (the camera help says to refresh, iOS reloads the tab after
+ * switching apps), never ticked in advance: a consent is an active act. Those
+ * photos go and the steps start again at the front, so the photos a human
+ * reviews were never sent to AWS — which is what the final screen says. The
+ * consent history records the change of mind.
+ */
+export async function restartHandoffWithoutConsent(token: string): Promise<{ error: string | null }> {
+  const admin = createAdminClient();
+  const handoff = await getHandoffByToken(token);
+  if (!handoff) return { error: "Link jest nieprawidłowy lub wygasł." };
+  if (!["claimed", "photos_uploaded"].includes(handoff.status)) {
+    return { error: inactiveMessage(handoff.status) };
+  }
+  if (!holdsPhotosCheckedWithConsent(handoff)) return { error: null };
+
+  // The row first, and only as it was read: a finalize that claimed the
+  // session meanwhile, or a photo that has just arrived, wins. Should the
+  // files below fail to go, they are orphans for the daily clean-up.
+  const { data: cleared, error } = await admin
+    .from("identity_verification_handoffs")
+    .update({
+      status: "claimed",
+      document_front_path: null,
+      document_front_uploaded_at: null,
+      document_back_path: null,
+      document_back_uploaded_at: null,
+      selfie_path: null,
+      selfie_uploaded_at: null,
+      biometric_consent: false,
+      handoff_expires_at: extendedHandoffExpiry(handoff),
+    })
+    .eq("id", handoff.id)
+    .eq("updated_at", handoff.updated_at)
+    .in("status", ["claimed", "photos_uploaded"])
+    .select("id");
+  if (error) {
+    console.error("[verify-handoff] could not restart the session without the consent", error);
+    return { error: "Nie udało się usunąć zdjęć. Spróbuj ponownie." };
+  }
+  if (!cleared || cleared.length === 0) {
+    return { error: "Sesja właśnie się zmieniła. Odśwież stronę i spróbuj ponownie." };
+  }
+
+  // Photos the saved verification still uses (after "Spróbuj jeszcze raz")
+  // stay with it: they were sent with the consent in force then, and the
+  // next finalize replaces them.
+  const inUse = await currentVerificationPaths(admin, handoff.user_id);
+  const discard = [handoff.document_front_path, handoff.document_back_path, handoff.selfie_path].filter(
+    (p): p is string => !!p && !inUse.includes(p)
+  );
+  if (discard.length > 0) {
+    const { error: removeError } = await admin.storage.from("id-documents").remove(discard);
+    if (removeError) {
+      console.error("[verify-handoff] could not remove photos checked with the consent", removeError);
+    }
+  }
+
+  await recordConsentEvent(admin, {
+    userId: handoff.user_id,
+    action: "withdrawn",
+    context: "identity_phone",
+  });
   return { error: null };
 }
 
@@ -581,6 +690,10 @@ async function finalize(
   }
   if (!handoff.document_front_path || !handoff.selfie_path) {
     return { error: "Brakuje wymaganych zdjęć." };
+  }
+  // A manual result would say the photos never went to AWS.
+  if (consentGiven === false && holdsPhotosCheckedWithConsent(handoff)) {
+    return { error: CHECKED_WITH_CONSENT_MESSAGE };
   }
 
   const [{ data: frontBlob }, { data: selfieBlob }] = await Promise.all([

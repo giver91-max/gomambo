@@ -60,6 +60,14 @@ export default async function VerifyHandoffPage({ params }: { params: { token: s
             back: !!handoff.document_back_path,
             selfie: !!handoff.selfie_path,
           }}
+          // Those photos already went to AWS Rekognition with the consent
+          // (the consent of the latest photo; see restartHandoffWithoutConsent).
+          // Not a pre-ticked box: the consent screen says so, and going on
+          // without the consent takes the photos again.
+          photosCheckedWithConsent={
+            handoff.biometric_consent &&
+            !!(handoff.document_front_path || handoff.document_back_path || handoff.selfie_path)
+          }
         />
       </div>
     </div>

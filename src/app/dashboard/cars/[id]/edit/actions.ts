@@ -13,7 +13,7 @@ import { SITE_URL } from "@/lib/site";
 import { DEPOSIT_HELD_STATES } from "@/lib/deposit";
 import { isMaintenanceMode } from "@/lib/maintenance";
 import { hasAcceptedCurrentTerms } from "@/lib/terms";
-import { IDENTITY_RESUME_BLOCKED_MESSAGE, isIdentityWithdrawalPause } from "@/lib/identity-withdrawal";
+import { identityResumeBlockedMessage, isIdentityWithdrawalPause } from "@/lib/identity-withdrawal";
 import {
   groundAllowed,
   moderationBodySuffix,
@@ -634,7 +634,7 @@ const RESUME_NEEDS_STATEMENT =
  */
 function resumeRefusalMessage(reason: string | null): string {
   if (reason === RENTAL_RIGHT_PENDING_REASON) return RESUME_NEEDS_STATEMENT;
-  if (isIdentityWithdrawalPause(reason)) return IDENTITY_RESUME_BLOCKED_MESSAGE;
+  if (isIdentityWithdrawalPause(reason)) return identityResumeBlockedMessage(reason);
   if (reason === DOCUMENTS_EXPIRED_REASON) {
     return "Nie można wznowić: polisa OC lub badanie techniczne wygasło. Dodaj aktualny dokument i datę w edycji auta — ogłoszenie wróci wtedy do weryfikacji.";
   }

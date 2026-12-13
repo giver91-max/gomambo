@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ConsentEventContext, Database } from "@/types/database";
 import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
-import { IDENTITY_WITHDRAWN_REASON_PREFIX } from "@/lib/identity-withdrawal";
+import { IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON, IDENTITY_WITHDRAWN_REASON } from "@/lib/identity-withdrawal";
 import { retireUnfinishedHandoffs } from "@/lib/verification-handoff";
 import { notifyAdmins } from "@/lib/notify-admins";
 import { sendNotificationEmail } from "@/lib/email";
@@ -195,13 +195,26 @@ export async function withdrawBiometricConsent(
     version: identity?.biometric_consent_version ?? null,
   });
 
-  // Paused by the database in the update above, if any were published.
-  const { count: pausedCount } = await admin
-    .from("cars")
-    .select("id", { count: "exact", head: true })
-    .eq("owner_id", userId)
-    .like("rejection_reason", `${IDENTITY_WITHDRAWN_REASON_PREFIX}%`);
-  const paused = pausedCount ?? 0;
+  // The database pauses the private cars (sync_owner_fleet_with_identity)
+  // only when the verification became 'withdrawn' above: a rejection stays a
+  // rejection, and a consent given only at a pickup leaves the cars alone.
+  // Each marker is counted on its own: a car the owner had paused already
+  // stays paused after re-verification, so it is not promised the catalogue.
+  const identityWithdrawn = identityActive && identity?.status !== "rejected";
+  const countMarked = async (reason: string) => {
+    if (!identityWithdrawn) return 0;
+    const { count } = await admin
+      .from("cars")
+      .select("id", { count: "exact", head: true })
+      .eq("owner_id", userId)
+      .is("partner_id", null)
+      .eq("rejection_reason", reason);
+    return count ?? 0;
+  };
+  const [paused, ownerPaused] = await Promise.all([
+    countMarked(IDENTITY_WITHDRAWN_REASON),
+    countMarked(IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON),
+  ]);
 
   const [{ data: authUser }, { data: profile }] = await Promise.all([
     admin.auth.admin.getUserById(userId),
@@ -227,6 +240,9 @@ export async function withdrawBiometricConsent(
             "Twoje auta zostały wstrzymane i wrócą do katalogu po zatwierdzeniu weryfikacji, jeśli mają oświadczenie o prawie do wynajmu.",
           ]
         : []),
+      ...(ownerPaused > 0
+        ? ["Auta wstrzymane wcześniej przez Ciebie pozostaną wstrzymane — po weryfikacji możesz je wznowić."]
+        : []),
     ];
     // Transactional: the person's own request, confirmed.
     await sendNotificationEmail({
@@ -246,14 +262,20 @@ export async function withdrawBiometricConsent(
     link: `/admin/users/${userId}`,
     email: {
       subject: `Wycofanie zgody biometrycznej: ${fullName}`,
-      intro:
-        "Użytkownik wycofał zgodę na porównanie twarzy. Selfie i wyniki porównań zostały usunięte automatycznie — nic nie musisz robić. Weryfikacja wymaga powtórzenia, a prywatne auta tej osoby są wstrzymane.",
+      intro: `Użytkownik wycofał zgodę na porównanie twarzy. Selfie i wyniki porównań zostały usunięte automatycznie — nic nie musisz robić.${
+        identityWithdrawn
+          ? " Weryfikacja wymaga powtórzenia, a opublikowane prywatne auta tej osoby zostały wstrzymane (liczba poniżej)."
+          : identityActive
+            ? " Weryfikacja była odrzucona i taka pozostaje; auta bez zmian."
+            : " Wycofanie dotyczyło tylko porównań selfie sprzed odbioru auta — weryfikacja tożsamości i auta bez zmian."
+      }`,
       rows: [
         ["Osoba", fullName],
         ["E-mail", email],
         ["Źródło", source === "profile" ? "przycisk w profilu" : "prośba e-mail (wykonane przez admina)"],
         ["Poprzedni status", identity?.status ?? "brak"],
         ["Wstrzymane auta", paused],
+        ["Auta wstrzymane wcześniej przez właściciela", ownerPaused],
       ],
       cta: "Zobacz konto",
     },

@@ -10,7 +10,7 @@ import { carDocumentsExpired, DOCUMENTS_EXPIRED_REASON } from "@/lib/car-form";
 import { getVerificationStatus } from "@/lib/verification-gate";
 import { PARTNER_STATUS_LABELS } from "@/lib/partner";
 import { hasAcceptedCurrentTerms } from "@/lib/terms";
-import { isIdentityWithdrawalPause } from "@/lib/identity-withdrawal";
+import { IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON, isIdentityWithdrawalPause } from "@/lib/identity-withdrawal";
 import {
   groundAllowed,
   moderationBodySuffix,
@@ -197,8 +197,14 @@ function approvalHeldMessage(reason: string | null): string {
   if (reason === RENTAL_RIGHT_PENDING_REASON) {
     return "Auto czeka na oświadczenie właściciela o prawie do wynajmu — trafi do katalogu, gdy właściciel potwierdzi je w swoim panelu.";
   }
+  // The same conditions as the markers: a restored car without the
+  // rental-right statement is paused again, and one the owner had paused
+  // stays paused.
+  if (reason === IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON) {
+    return "Po wycofaniu zgody biometrycznej właściciel musi ponownie zweryfikować tożsamość — auto zostało wstrzymane, a po zatwierdzeniu tej weryfikacji właściciel będzie mógł je wznowić.";
+  }
   if (isIdentityWithdrawalPause(reason)) {
-    return "Po wycofaniu zgody biometrycznej właściciel musi ponownie zweryfikować tożsamość — auto zostało wstrzymane i wróci do katalogu po zatwierdzeniu tej weryfikacji.";
+    return "Po wycofaniu zgody biometrycznej właściciel musi ponownie zweryfikować tożsamość — auto zostało wstrzymane i wróci do katalogu po zatwierdzeniu tej weryfikacji, jeśli ma oświadczenie o prawie do wynajmu.";
   }
   if (reason === PARTNER_INACTIVE_REASON) {
     return "Auto należy do wypożyczalni, która nie jest aktywna — zweryfikuj najpierw firmę w zakładce Wypożyczalnie. Ogłoszenie wróci do katalogu automatycznie.";

@@ -20,13 +20,19 @@ import {
 } from "../../src/lib/terms";
 import {
   IDENTITY_RESUME_BLOCKED_MESSAGE,
+  IDENTITY_RESUME_BLOCKED_OWNER_PAUSED_MESSAGE,
   IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON,
   IDENTITY_WITHDRAWN_REASON,
   IDENTITY_WITHDRAWN_REASON_PREFIX,
+  identityResumeBlockedMessage,
   isIdentityWithdrawalPause,
 } from "../../src/lib/identity-withdrawal";
 
 const ROOT = new URL("../../", import.meta.url);
+const read = (rel: string) => readFileSync(new URL(rel, ROOT), "utf8");
+/** JSX text wraps across lines; compare it as one line. */
+const flat = (text: string) => text.replace(/\s+/g, " ");
+const STATEMENT_CONDITION = "oświadczenie o prawie do wynajmu";
 
 test("versions: a new biometric consent, the terms unchanged", () => {
   assert.equal(BIOMETRIC_CONSENT_VERSION, "2026-12-11");
@@ -59,6 +65,7 @@ test("consent texts are gender-neutral", () => {
     IDENTITY_WITHDRAWN_REASON,
     IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON,
     IDENTITY_RESUME_BLOCKED_MESSAGE,
+    IDENTITY_RESUME_BLOCKED_OWNER_PAUSED_MESSAGE,
   ];
   // A past-tense verb ending in -łeś/-łaś (not "właściciel").
   for (const text of texts) assert.doesNotMatch(text, /ł[ae]ś(?!\p{L})/iu, text);
@@ -110,4 +117,81 @@ test("the withdrawal pause reasons match migration 0054 exactly", () => {
     ),
     false
   );
+});
+
+test("\"Wznów\" promises the catalogue only on the marker's own condition", () => {
+  // Published when the consent was withdrawn: back only with the statement (N3).
+  assert.equal(identityResumeBlockedMessage(IDENTITY_WITHDRAWN_REASON), IDENTITY_RESUME_BLOCKED_MESSAGE);
+  assert.ok(IDENTITY_WITHDRAWN_REASON.includes(STATEMENT_CONDITION));
+  assert.ok(IDENTITY_RESUME_BLOCKED_MESSAGE.includes(`wróci do katalogu`));
+  assert.ok(IDENTITY_RESUME_BLOCKED_MESSAGE.includes(STATEMENT_CONDITION));
+  // Paused by the owner: approval only lifts the marker, the car stays paused.
+  assert.equal(
+    identityResumeBlockedMessage(IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON),
+    IDENTITY_RESUME_BLOCKED_OWNER_PAUSED_MESSAGE
+  );
+  assert.ok(!IDENTITY_RESUME_BLOCKED_OWNER_PAUSED_MESSAGE.includes("katalog"));
+  assert.ok(IDENTITY_RESUME_BLOCKED_OWNER_PAUSED_MESSAGE.includes("wznowić"));
+
+  // The admin's approval answer makes the same distinction.
+  const admin = flat(read("src/app/admin/cars/actions.ts"));
+  const held = admin.slice(admin.indexOf("function approvalHeldMessage"));
+  assert.ok(held.includes("reason === IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON"), "owner-paused branch");
+  assert.ok(held.includes(`jeśli ma ${STATEMENT_CONDITION}`), "statement condition");
+});
+
+test("the privacy policy's withdrawal paragraph states the conditions of the cars' return", () => {
+  const policy = flat(read("src/app/polityka-prywatnosci/page.tsx"));
+  const start = policy.indexOf("Zgodę możesz wycofać w każdej chwili");
+  assert.ok(start >= 0);
+  const paragraph = policy.slice(start, policy.indexOf("</p>", start));
+  assert.ok(paragraph.includes(STATEMENT_CONDITION), paragraph);
+  assert.ok(paragraph.includes("wygasłego OC"), paragraph);
+  assert.ok(paragraph.includes("wstrzymane wcześniej przez Ciebie pozostają wstrzymane"), paragraph);
+  assert.ok(paragraph.includes("Odrzucona weryfikacja pozostaje odrzucona"), paragraph);
+  assert.ok(!paragraph.includes("wracają do katalogu po zatwierdzeniu"), paragraph);
+});
+
+test("the withdrawal dialog and e-mail announce only what the withdrawal does", () => {
+  const dialog = flat(read("src/app/dashboard/profile/biometric-consent-button.tsx"));
+  assert.ok(
+    dialog.includes('identityConsentActive && (identityStatus === "approved" || identityStatus === "pending")'),
+    "re-verification tied to an active identity consent"
+  );
+  assert.ok(dialog.includes("{mustReverify && hasListedCars && ("), "car line");
+  assert.ok(dialog.includes("{mustReverify && hasUpcomingRentals && ("), "rentals line");
+  // The page decides as withdrawBiometricConsent does.
+  const page = flat(read("src/app/dashboard/profile/page.tsx"));
+  assert.ok(page.includes("identityConsentActive={identityConsentActive}"));
+
+  const lib = flat(read("src/lib/biometric-consent.ts"));
+  // Each marker counted exactly, never by the shared prefix.
+  assert.ok(!lib.includes("IDENTITY_WITHDRAWN_REASON_PREFIX"));
+  assert.ok(lib.includes("countMarked(IDENTITY_WITHDRAWN_REASON)"));
+  assert.ok(lib.includes("countMarked(IDENTITY_WITHDRAWN_OWNER_PAUSED_REASON)"));
+  assert.ok(lib.includes("pozostaną wstrzymane — po weryfikacji możesz je wznowić"));
+});
+
+test("the phone route never says photos checked with the consent were not sent to AWS", () => {
+  const actions = flat(read("src/app/verify-handoff/[token]/actions.ts"));
+  // Without the consent, neither a photo nor the finalize goes past photos
+  // already checked with it.
+  assert.ok(actions.includes("if (!withConsent && holdsPhotosCheckedWithConsent(handoff))"));
+  assert.ok(actions.includes("if (consentGiven === false && holdsPhotosCheckedWithConsent(handoff))"));
+  // Going on without it removes them and records the change of mind.
+  const restart = actions.slice(actions.indexOf("export async function restartHandoffWithoutConsent"));
+  assert.ok(restart.includes("biometric_consent: false"));
+  assert.ok(restart.includes('action: "withdrawn"'));
+  // The consent is recorded before the first photo reaches AWS.
+  const upload = actions.slice(
+    actions.indexOf("export async function uploadHandoffPhoto"),
+    actions.indexOf("export async function restartHandoffWithoutConsent")
+  );
+  assert.ok(upload.indexOf('action: "granted"') > 0);
+  assert.ok(upload.indexOf('action: "granted"') < upload.indexOf("detectFace("));
+
+  const flow = flat(read("src/app/verify-handoff/[token]/handoff-phone-flow.tsx"));
+  assert.ok(flow.includes("const [consentGiven, setConsentGiven] = useState(false);"), "never pre-ticked");
+  assert.ok(flow.includes("restartHandoffWithoutConsent(token)"));
+  assert.ok(flat(read("src/app/verify-handoff/[token]/page.tsx")).includes("photosCheckedWithConsent={"));
 });

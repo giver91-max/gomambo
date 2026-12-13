@@ -20,10 +20,16 @@ import type { IdentityVerificationStatus } from "@/types/database";
 
 export function BiometricConsentWithdrawButton({
   identityStatus,
+  identityConsentActive,
+  hasBookingBiometric,
   hasListedCars,
   hasUpcomingRentals,
 }: {
   identityStatus: IdentityVerificationStatus | null;
+  /** The identity verification was made with the consent, still in force (what withdrawBiometricConsent touches). */
+  identityConsentActive: boolean;
+  /** A pre-pickup selfie was compared automatically. */
+  hasBookingBiometric: boolean;
   hasListedCars: boolean;
   hasUpcomingRentals: boolean;
 }) {
@@ -40,7 +46,11 @@ export function BiometricConsentWithdrawButton({
           return;
         }
         setOpen(false);
-        toast.success("Zgoda wycofana — selfie i wyniki porównań usunęliśmy.");
+        toast.success(
+          identityConsentActive
+            ? "Zgoda wycofana — selfie i wyniki porównań usunęliśmy."
+            : "Zgoda wycofana — wyniki porównań usunęliśmy."
+        );
         router.refresh();
       } catch (err) {
         console.error("[biometric-consent] withdrawal failed", err);
@@ -49,7 +59,13 @@ export function BiometricConsentWithdrawButton({
     });
   }
 
-  const mustReverify = identityStatus === "approved" || identityStatus === "pending";
+  // Only what withdrawBiometricConsent will really do. The verification
+  // becomes 'withdrawn' (and the database pauses the published private cars)
+  // only when it was made with the consent and is approved or pending; a
+  // rejection stays a rejection, and a consent given only at a pickup leaves
+  // the verification and the cars as they are.
+  const mustReverify =
+    identityConsentActive && (identityStatus === "approved" || identityStatus === "pending");
 
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
@@ -61,10 +77,15 @@ export function BiometricConsentWithdrawButton({
           <AlertDialogTitle>Wycofać zgodę na porównanie twarzy?</AlertDialogTitle>
           <AlertDialogDescription render={<div />}>
             <ul className="list-disc space-y-1 pl-5 text-left">
-              <li>
-                Usuniemy selfie z weryfikacji tożsamości i wyniki automatycznych porównań (także z
-                potwierdzeń przed odbiorem auta). Zdjęcia prawa jazdy zostaną na koncie.
-              </li>
+              {identityConsentActive ? (
+                <li>
+                  Usuniemy selfie z weryfikacji tożsamości i wyniki automatycznych porównań
+                  {hasBookingBiometric ? " (także z potwierdzeń przed odbiorem auta)" : ""}. Zdjęcia
+                  prawa jazdy zostaną na koncie.
+                </li>
+              ) : (
+                <li>Usuniemy wyniki automatycznych porównań selfie sprzed odbioru auta.</li>
+              )}
               {mustReverify && (
                 <li>
                   Weryfikację tożsamości trzeba będzie powtórzyć — do tego czasu nie można dodawać
@@ -72,13 +93,13 @@ export function BiometricConsentWithdrawButton({
                   zwykle w ciągu 24 godzin).
                 </li>
               )}
-              {hasListedCars && (
+              {mustReverify && hasListedCars && (
                 <li>
                   Twoje opublikowane auta zostaną wstrzymane i wrócą do katalogu po zatwierdzeniu
                   nowej weryfikacji, jeśli mają oświadczenie o prawie do wynajmu.
                 </li>
               )}
-              {hasUpcomingRentals && (
+              {mustReverify && hasUpcomingRentals && (
                 <li>
                   Masz potwierdzone rezerwacje — przed odbiorem auta weryfikacja musi być znów
                   zatwierdzona.

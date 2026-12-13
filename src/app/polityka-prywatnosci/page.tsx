@@ -172,9 +172,13 @@ export default function PolitykaPrywatnosciPage() {
               kontakt@gomambo.pl
             </a>
             . Od razu usuwamy wtedy selfie z weryfikacji tożsamości i wszystkie wyniki porównań
-            twarzy. Weryfikację trzeba powtórzyć — można to zrobić bez porównania twarzy. Do
-            czasu jej zatwierdzenia nie można dodawać aut ani rezerwować, a prywatne auta są
-            wstrzymane i wracają do katalogu po zatwierdzeniu. Selfie sprzed odbioru auta, które
+            twarzy. Weryfikację zatwierdzoną albo czekającą na sprawdzenie trzeba wtedy powtórzyć —
+            można to zrobić bez porównania twarzy. W takim przypadku do czasu zatwierdzenia nowej
+            weryfikacji nie można dodawać aut ani rezerwować, a opublikowane prywatne auta
+            wstrzymujemy. Po jej zatwierdzeniu wracają do katalogu te, które mają oświadczenie o
+            prawie do wynajmu i nie mają wygasłego OC ani badania technicznego; auta wstrzymane
+            wcześniej przez Ciebie pozostają wstrzymane (możesz je wtedy wznowić). Odrzucona
+            weryfikacja pozostaje odrzucona. Selfie sprzed odbioru auta, które
             czeka jeszcze na potwierdzenie osoby wydającej auto, zostaje do tego potwierdzenia
             (już bez wyniku porównania). Wycofanie zgody nie wpływa na zgodność z prawem
             przetwarzania przed jej wycofaniem.

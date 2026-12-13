@@ -95,11 +95,15 @@ export default async function ProfilePage() {
         .eq("status", "accepted")
         .gte("end_date", todayInPoland()),
     ]);
-  const canWithdrawBiometric =
-    (!!verification?.biometric_consent_at &&
-      !verification.biometric_consent_withdrawn_at &&
-      verification.status !== "withdrawn") ||
-    (bookingBiometric?.length ?? 0) > 0;
+  // Exactly as withdrawBiometricConsent decides whether the identity
+  // verification is touched at all: the dialog must not announce a
+  // re-verification or paused cars for a consent given only at a pickup.
+  const identityConsentActive =
+    !!verification?.biometric_consent_at &&
+    !verification.biometric_consent_withdrawn_at &&
+    verification.status !== "withdrawn";
+  const hasBookingBiometric = (bookingBiometric?.length ?? 0) > 0;
+  const canWithdrawBiometric = identityConsentActive || hasBookingBiometric;
 
   const signOwn = async (path: string | null | undefined) => {
     if (!path) return null;
@@ -227,13 +231,15 @@ export default async function ProfilePage() {
             <div className="mt-4 space-y-2 border-t pt-4 text-sm">
               <p className="text-muted-foreground">
                 Zgoda na automatyczne porównanie twarzy
-                {verification?.biometric_consent_at
+                {identityConsentActive && verification?.biometric_consent_at
                   ? ` — udzielona ${formatDatePl(verification.biometric_consent_at)}`
                   : ""}
                 . Możesz ją wycofać w każdej chwili — usuniemy selfie i wyniki porównań.
               </p>
               <BiometricConsentWithdrawButton
                 identityStatus={verification?.status ?? null}
+                identityConsentActive={identityConsentActive}
+                hasBookingBiometric={hasBookingBiometric}
                 hasListedCars={(listedCars ?? 0) > 0}
                 hasUpcomingRentals={(upcomingRentals ?? 0) > 0}
               />
