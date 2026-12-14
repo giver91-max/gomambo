@@ -420,7 +420,7 @@ export async function payDeposit(bookingId: string): Promise<{ error: string | n
 
   const { data: booking } = await supabase
     .from("bookings")
-    .select("id, renter_id, status, payment_status, end_date, cars(brand, model, year)")
+    .select("id, renter_id, car_id, status, payment_status, end_date")
     .eq("id", bookingId)
     .single();
   if (!booking || booking.renter_id !== user.id) {
@@ -493,7 +493,14 @@ export async function payDeposit(bookingId: string): Promise<{ error: string | n
     return { error: "Ta kaucja jest już wpłacona — właśnie ją zaksięgowaliśmy. Odśwież stronę." };
   }
 
-  const car = booking.cars as unknown as { brand: string; model: string; year: number } | null;
+  // Service role, as in createBookingCheckoutSession: the renter's session
+  // cannot read a car that is paused or back in review, and the deposit is
+  // still due for the accepted booking. The label only names the car.
+  const { data: car } = await admin
+    .from("cars")
+    .select("brand, model, year")
+    .eq("id", booking.car_id)
+    .maybeSingle();
   const session = await createDepositPaymentSession({
     bookingId,
     depositPln: Number(deposit.amount),
