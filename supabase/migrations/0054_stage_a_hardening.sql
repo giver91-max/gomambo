@@ -542,16 +542,19 @@ grant execute on function public.id_document_orphans(interval) to service_role;
 -- (src/lib/identity-alerts.ts). Everything before it — the earlier-rejection
 -- note, the route, the name — stays. The assessment always ended the body,
 -- and the greedy prefix takes its LAST occurrence, so a name containing the
--- same words cannot move the cut into the name. Idempotent: a redacted body
--- no longer matches.
+-- same words cannot move the cut into the name. The oldest entries (September
+-- 2026) carry the score alone (" Automat: zgodność 99%."), so the validity
+-- part is not required. Idempotent: a redacted body ends with the sentence
+-- the cut leaves and is skipped, even when the name itself contains the words.
 update public.admin_notifications
    set body = regexp_replace(
          body,
-         '^(.*) Automat: (zgodność [0-9]+(\.[0-9]+)?%|brak wyniku)(, prawo jazdy ważne do |, daty ważności nie odczytano).*$',
+         '^(.*) Automat: (zgodność [0-9]+(\.[0-9]+)?%|brak wyniku).*$',
          '\1 Do sprawdzenia w panelu.'
        )
  where type = 'new_identity_verification'
-   and body ~ ' Automat: (zgodność [0-9]+(\.[0-9]+)?%|brak wyniku)(, prawo jazdy ważne do |, daty ważności nie odczytano)';
+   and body ~ ' Automat: (zgodność [0-9]+(\.[0-9]+)?%|brak wyniku)'
+   and body !~ ' Do sprawdzenia w panelu\.$';
 
 
 -- ═════════════════════════════════════════════════════════════
