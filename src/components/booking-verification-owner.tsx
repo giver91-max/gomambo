@@ -27,6 +27,7 @@ export function BookingVerificationOwner({
   licenceBackUrl,
   faceMatchResult,
   faceMatchScore,
+  renterIdentityApproved,
 }: {
   bookingId: string;
   status: BookingVerificationStatus;
@@ -39,6 +40,13 @@ export function BookingVerificationOwner({
   licenceBackUrl: string | null;
   faceMatchResult: "match" | "no_match" | "error" | "not_run" | null;
   faceMatchScore: number | null;
+  /**
+   * The renter's identity verification is approved. When it is not (e.g. the
+   * renter withdrew the biometric consent and has to verify again), the
+   * licence photos are not shown and the renter cannot be confirmed yet —
+   * decideBookingVerification refuses it.
+   */
+  renterIdentityApproved: boolean;
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
@@ -122,7 +130,14 @@ export function BookingVerificationOwner({
           </figure>
         )}
       </div>
-      {!licenceBackUrl && (
+      {!renterIdentityApproved ? (
+        <p className="rounded-md border border-yellow-600/30 bg-yellow-600/10 p-2 text-xs">
+          Weryfikacja tożsamości najemcy nie jest teraz zatwierdzona — najemca musi ją powtórzyć w
+          swoim profilu (np. po wycofaniu zgody na porównanie twarzy). Dlatego nie pokazujemy zdjęć
+          prawa jazdy i nie można jeszcze potwierdzić najemcy, a dane do odbioru wyślemy dopiero po
+          zatwierdzeniu nowej weryfikacji. Jeśli coś budzi Twoje wątpliwości, zgłoś to do nas.
+        </p>
+      ) : !licenceBackUrl && (
         <p className="text-xs">
           {licenceFrontUrl
             ? "Najemca przesłał tylko jedną stronę prawa jazdy — daty ważności może nie być widać."
@@ -158,7 +173,12 @@ export function BookingVerificationOwner({
       </p>
       {!rejecting ? (
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" onClick={() => decide("approve")} disabled={isPending}>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => decide("approve")}
+            disabled={isPending || !renterIdentityApproved}
+          >
             {isPending ? "Chwileczkę…" : "Potwierdzam najemcę"}
           </Button>
           <Button

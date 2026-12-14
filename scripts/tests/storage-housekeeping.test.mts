@@ -115,6 +115,20 @@ test("the server actions check browser paths and delete only stored, checked one
   assert.match(remove, /isDeletableCarFilePath\(/);
   assert.doesNotMatch(remove, /storagePath/);
   assert.match(edit, /async function deleteCarCore[\s\S]*isDeletableCarFilePath\(p, carId\)/);
+  // The OC policy goes with the car too: read before the delete (car_private
+  // cascades), removed after it, with the service role (an admin's upload).
+  const deleteCar = edit.slice(edit.indexOf("async function deleteCarCore"));
+  const policyRead = deleteCar.indexOf('.select("insurance_document_path")');
+  const carDelete = deleteCar.indexOf('.from("cars").delete()');
+  const policyRemove = deleteCar.indexOf("isDeletableCarFilePath(insurancePath, carId)");
+  assert.ok(policyRead >= 0 && carDelete > policyRead && policyRemove > carDelete, "policy read → delete → remove");
+  assert.match(deleteCar.slice(policyRemove), /^isDeletableCarFilePath\(insurancePath, carId\)\) \{\s*const \{ error: removeError \} = await createAdminClient\(\)\.storage\.from\("car-insurance"\)/);
+  // An admin's policy upload lands in the admin's own folder and is moved to
+  // the owner's before anything points at it.
+  const insurance = fn("setCarInsuranceDocument");
+  assert.match(insurance, /isAdmin && isCarUploadPath\(path, user\.id, carId\)/);
+  assert.match(insurance, /\.from\("car-insurance"\)\.move\(path, storedPath\)/);
+  assert.match(insurance, /insurance_document_path: storedPath/);
 
   const purge = read("src/lib/delete-account.ts");
   assert.match(purge, /isOwnAvatarPath\(profile\?\.avatar_path, userId\)/);

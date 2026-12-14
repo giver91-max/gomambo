@@ -318,7 +318,8 @@ grant execute on function
 -- route can run without face comparison (no Rekognition call at all). The
 -- pre-pickup selfie records its consent. consent_events keeps the history of
 -- consents and withdrawals (art. 7(1) GDPR). id_document_orphans() lists
--- files in id-documents that nothing points at. The car side (fleet paused
+-- files in id-documents that nothing points at. The admins' queue loses the
+-- automat's assessments it used to quote (3i). The car side (fleet paused
 -- while the identity is withdrawn) is in the cars block, section 5.
 -- ═════════════════════════════════════════════════════════════
 
@@ -531,6 +532,26 @@ revoke execute on function
   public.id_document_orphans(interval)
   from public, anon, authenticated;
 grant execute on function public.id_document_orphans(interval) to service_role;
+
+-- 3i. The admins' queue entries for identity verifications carried the
+-- automat's assessment (" Automat: zgodność 87.3%, prawo jazdy ważne do …
+-- Do sprawdzenia: …"), the face-match score and per-face similarities
+-- included. A consent withdrawal deletes every comparison result (privacy
+-- policy §4), but these rows have no user_id and are never cleaned, so the
+-- assessment is cut out of all of them, once; the app no longer writes it
+-- (src/lib/identity-alerts.ts). Everything before it — the earlier-rejection
+-- note, the route, the name — stays. The assessment always ended the body,
+-- and the greedy prefix takes its LAST occurrence, so a name containing the
+-- same words cannot move the cut into the name. Idempotent: a redacted body
+-- no longer matches.
+update public.admin_notifications
+   set body = regexp_replace(
+         body,
+         '^(.*) Automat: (zgodność [0-9]+(\.[0-9]+)?%|brak wyniku)(, prawo jazdy ważne do |, daty ważności nie odczytano).*$',
+         '\1 Do sprawdzenia w panelu.'
+       )
+ where type = 'new_identity_verification'
+   and body ~ ' Automat: (zgodność [0-9]+(\.[0-9]+)?%|brak wyniku)(, prawo jazdy ważne do |, daty ważności nie odczytano)';
 
 
 -- ═════════════════════════════════════════════════════════════

@@ -14,6 +14,10 @@ import { SITE_URL } from "@/lib/site";
 import { RENTAL_RIGHT_PENDING_REASON } from "@/app/admin/cars/approval-gate";
 import type { CarDraftResult, CarFormState } from "@/app/dashboard/cars/actions";
 
+// How the owner's in-app notice about a car this tool added begins; the
+// e-mail throttle below looks for an unread one by it.
+const ADMIN_ADDED_CAR_NOTICE_PREFIX = "GoMambo dodało do Twojego konta auto";
+
 /**
  * An admin adding a car FOR someone — a rental company that sent its fleet
  * as a list, or an owner who asked for help. Rafał's call (2026-11-07): "if
@@ -32,7 +36,8 @@ import type { CarDraftResult, CarFormState } from "@/app/dashboard/cars/actions"
  * declaration. The car is saved as approved and the database (0054) turns it
  * straight into 'paused' with RENTAL_RIGHT_PENDING_REASON. It is published
  * only by confirmRentalRightAndPublish in the owner's panel, and the owner
- * gets one e-mail asking for it — at the first car of a series.
+ * gets one e-mail asking for it — none while an earlier one of these
+ * notices is still unread.
  *
  * The browser uploads into the ADMIN's own folder (the only one Storage lets
  * it write to) and attach moves the files across with the service role.
@@ -260,22 +265,29 @@ export async function adminAttachCarImages(
   }
 
   if (awaitingOwner) {
-    // One e-mail per series: only at the first car waiting for this owner's
-    // statement. The next ones show up in the same box in the panel.
-    const { count } = await admin
-      .from("cars")
+    // One e-mail per series: none while an earlier notice from this tool is
+    // still unread (the next cars show up in the same box in the panel). The
+    // count of cars waiting for the statement could not tell: a car gets the
+    // same marker from the owner's "Wznów" or a fleet restore, and the series
+    // then never got its e-mail. A failed read sends it anyway — one mail too
+    // many beats an owner who never hears about the car.
+    const { count: unreadNotices, error: noticeError } = await admin
+      .from("notifications")
       .select("id", { count: "exact", head: true })
-      .eq("owner_id", ownerId)
-      .eq("status", "paused")
-      .eq("rejection_reason", RENTAL_RIGHT_PENDING_REASON);
-    if (count === 1) {
+      .eq("user_id", ownerId)
+      .eq("type", "car_documents")
+      .like("body", `${ADMIN_ADDED_CAR_NOTICE_PREFIX}%`)
+      .is("read_at", null)
+      .is("deleted_at", null);
+    if (noticeError) console.error("[admin-add-car] could not check earlier notices", noticeError);
+    if (noticeError || (unreadNotices ?? 0) === 0) {
       const carLabel = `${car.brand} ${car.model}`;
       await notifyUser({
         userId: ownerId,
         type: "car_documents",
         link: "/dashboard",
         subject: "GoMambo przygotowało ogłoszenie Twojego auta — potwierdź je w panelu",
-        body: `GoMambo dodało do Twojego konta auto ${carLabel}. Sprawdź dane i potwierdź oświadczenie o prawie do wynajmu w panelu „Moje auta” — wtedy auto trafi do katalogu.`,
+        body: `${ADMIN_ADDED_CAR_NOTICE_PREFIX} ${carLabel}. Sprawdź dane i potwierdź oświadczenie o prawie do wynajmu w panelu „Moje auta” — wtedy auto trafi do katalogu.`,
         emailHtml: `
           <p>Na Twoją prośbę dodaliśmy do Twojego konta w GoMambo auto <strong>${escapeHtml(carLabel)}</strong>.</p>
           <p>Zanim pojawi się w katalogu, potrzebujemy Twojego oświadczenia, że możesz wynajmować to auto — jest Twoje albo masz zgodę właściciela lub leasingodawcy na odpłatny wynajem. Tego oświadczenia nie możemy złożyć za Ciebie.</p>

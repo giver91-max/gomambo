@@ -26,6 +26,20 @@ export function isAwaitingOwnerStatement(car: { status: string; rejection_reason
   return car.status === "paused" && car.rejection_reason === RENTAL_RIGHT_PENDING_REASON;
 }
 
+/**
+ * Whether sending a car back to review takes a listing down — a moderation
+ * decision with a reason, a ground and the statement of reasons (DSA art.
+ * 17): a car in the catalogue, or one its owner paused and could resume
+ * (paused without a reason). A car the database paused (any "Wstrzymane: …"
+ * marker: expired documents, a company that is not active, a withdrawn
+ * identity, the missing rental-right statement) was not in the catalogue,
+ * and neither was a rejected one, so they just go back to review. Shared by
+ * the review card and revertCarToPending.
+ */
+export function revertIsTakedown(car: { status: string; rejection_reason: string | null }): boolean {
+  return car.status === "approved" || (car.status === "paused" && !car.rejection_reason);
+}
+
 export const OWNER_TERMS_MISSING =
   "akceptacja aktualnego regulaminu (właściciel musi najpierw zaakceptować regulamin — pokażemy go po zalogowaniu)";
 

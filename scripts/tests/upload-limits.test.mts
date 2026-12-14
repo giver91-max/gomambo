@@ -56,6 +56,17 @@ test("storageRejection leaves everything else to the caller", () => {
   assert.equal(storageRejection("x"), null);
 });
 
+test("a policy refusal outside a byte budget does not claim the space ran out", () => {
+  const rls = { statusCode: "403", message: "new row violates row-level security policy" };
+  const budget = uploadRefusalMessage(rls, { fileName: "a.jpg", maxMb: 5, accepts: "photo" });
+  assert.ok(budget?.includes("wykorzystało już miejsce"));
+  const noBudget = uploadRefusalMessage(rls, { fileName: "a.jpg", maxMb: 5, accepts: "photo", budget: false });
+  assert.ok(noBudget);
+  assert.ok(noBudget.includes("a.jpg"));
+  assert.ok(!noBudget.includes("miejsce"));
+  assert.ok(noBudget.includes("kontakt@gomambo.pl"));
+});
+
 test("uploadRefusalMessage names the file, the limit and what is accepted", () => {
   const tooLarge = uploadRefusalMessage(
     { statusCode: "413" },

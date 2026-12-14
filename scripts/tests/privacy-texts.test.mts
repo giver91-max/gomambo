@@ -195,3 +195,57 @@ test("the phone route never says photos checked with the consent were not sent t
   assert.ok(flow.includes("restartHandoffWithoutConsent(token)"));
   assert.ok(flat(read("src/app/verify-handoff/[token]/page.tsx")).includes("photosCheckedWithConsent={"));
 });
+
+test("the phone route never lets the automat skip photos taken without the consent", () => {
+  const actions = flat(read("src/app/verify-handoff/[token]/actions.ts"));
+  // The mirror image of the guards above: with the consent, neither a photo
+  // nor the finalize goes past photos taken without it.
+  assert.ok(actions.includes("if (withConsent && holdsPhotosTakenWithoutConsent(handoff))"));
+  assert.ok(actions.includes("if (consentGiven === true && holdsPhotosTakenWithoutConsent(handoff))"));
+  // Switching to the consent removes them first; nothing was withdrawn.
+  const restart = actions.slice(actions.indexOf("export async function restartHandoffWithConsent"));
+  assert.ok(restart.length > 0 && actions.includes("export async function restartHandoffWithConsent"));
+  assert.ok(restart.includes("document_front_path: null"));
+  assert.ok(!restart.includes('action: "withdrawn"'));
+
+  const flow = flat(read("src/app/verify-handoff/[token]/handoff-phone-flow.tsx"));
+  assert.ok(flow.includes("restartHandoffWithConsent(token)"));
+  assert.ok(flow.includes("zrobisz je od nowa"));
+  assert.ok(flat(read("src/app/verify-handoff/[token]/page.tsx")).includes("photosTakenWithoutConsent={"));
+});
+
+test("the face-match score stays in the panel, out of notifications and e-mails", () => {
+  const alerts = flat(read("src/lib/identity-alerts.ts"));
+  assert.ok(!alerts.includes("faceMatchScore"));
+  assert.ok(!alerts.includes("describeAssessment"));
+  assert.ok(!/zgodność/.test(alerts));
+  assert.ok(alerts.includes("Do sprawdzenia w panelu."));
+  // Old queue entries are redacted by 0054 into the same wording.
+  const dir = new URL("supabase/migrations/", ROOT);
+  const file = readdirSync(dir).find((name) => /^0054_.*\.sql$/.test(name));
+  assert.ok(file);
+  const sql = readFileSync(new URL(file, dir), "utf8");
+  assert.ok(sql.includes("'\\1 Do sprawdzenia w panelu.'"));
+  // A pre-pickup selfie kept after a withdrawal goes right after the decision.
+  for (const rel of ["src/app/dashboard/rentals/verification-actions.ts", "src/app/admin/weryfikacje-najmu/actions.ts"]) {
+    assert.ok(read(rel).includes("purgeWithdrawnPickupSelfie(admin, bookingId, booking.renter_id)"), rel);
+  }
+});
+
+test("without an approved identity there is no pickup confirmation and no pickup data", () => {
+  const host = flat(read("src/app/dashboard/rentals/verification-actions.ts"));
+  const refusal = host.indexOf("return { error: RENTER_IDENTITY_NOT_APPROVED }");
+  const approve = host.indexOf('.update({ status: "approved"', refusal);
+  assert.ok(refusal > 0 && approve > refusal, "checked before the approval");
+  const instructions = flat(read("src/lib/pickup-instructions.ts"));
+  assert.ok(instructions.includes('.from("identity_verifications")'));
+  assert.ok(instructions.includes('if (renterIdentity?.status !== "approved") return false;'));
+  // Held instructions go out as soon as an identity is approved again.
+  for (const rel of [
+    "src/app/admin/verifications/actions.ts",
+    "src/app/dashboard/profile/identity-actions.ts",
+    "src/app/verify-handoff/[token]/actions.ts",
+  ]) {
+    assert.ok(read(rel).includes("sendHeldPickupInstructions("), rel);
+  }
+});

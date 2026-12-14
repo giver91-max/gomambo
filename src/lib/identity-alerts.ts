@@ -2,12 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { notifyAdmins } from "@/lib/notify-admins";
-import {
-  assessmentReasons,
-  describeAssessment,
-  describeExpiry,
-  type IdentityAssessment,
-} from "@/lib/identity-gates";
+import type { IdentityAssessment } from "@/lib/identity-gates";
 
 /**
  * At most one alert per verification every ALERT_COOLDOWN_MINUTES. The desktop
@@ -66,6 +61,15 @@ async function claimAlert(
  *
  * `assessment` is null for a submission without the biometric consent: the
  * automat checked nothing at all, and the alert says so.
+ *
+ * Neither the queue entry nor the e-mail carries any result of the automatic
+ * checks — no face-match score, no per-face similarity, no reason derived
+ * from them. A withdrawal of the biometric consent deletes every comparison
+ * result (privacy policy §4), and it can reach the verification row
+ * (withdrawBiometricConsent clears score and auto_review) but not
+ * admin_notifications (no user_id, never cleaned) nor a sent e-mail. The
+ * review card reads them from the verification row, so the admin still sees
+ * them for as long as they may be kept.
  */
 export async function alertAdminsAboutVerification(
   admin: SupabaseClient<Database>,
@@ -121,9 +125,6 @@ export async function alertAdminsAboutVerification(
     return;
   }
 
-  const score =
-    assessment.match.score !== null ? `${assessment.match.score.toFixed(1)}%` : "brak wyniku";
-
   if (autoApproved) {
     await notifyAdmins(admin, {
       link: "/admin/verifications",
@@ -135,8 +136,7 @@ export async function alertAdminsAboutVerification(
           ["Osoba", fullName],
           ["E-mail", email],
           ["Wysłane z", route],
-          ["Zgodność twarzy", score],
-          ["Prawo jazdy ważne do", describeExpiry(assessment)],
+          ["Wynik automatu", "w panelu weryfikacji"],
         ],
         cta: "Zobacz zdjęcia",
       },
@@ -144,14 +144,12 @@ export async function alertAdminsAboutVerification(
     return;
   }
 
-  const reasons = assessmentReasons(assessment);
-
   await notifyAdmins(admin, {
     queue: {
       type: "new_identity_verification",
-      body: `${rejectedNote ? `${rejectedNote} ` : ""}Nowe zgłoszenie weryfikacji tożsamości (${route}): ${fullName}.${describeAssessment(
-        assessment
-      )}`,
+      // "Do sprawdzenia w panelu." is also what 0054 (3i) leaves in place of
+      // the automat's assessment in entries written before this.
+      body: `${rejectedNote ? `${rejectedNote} ` : ""}Nowe zgłoszenie weryfikacji tożsamości (${route}): ${fullName}. Do sprawdzenia w panelu.`,
     },
     link: "/admin/verifications",
     email: {
@@ -163,9 +161,7 @@ export async function alertAdminsAboutVerification(
         ["Osoba", fullName],
         ["E-mail", email],
         ["Wysłane z", route],
-        ["Zgodność twarzy", score],
-        ["Prawo jazdy ważne do", describeExpiry(assessment)],
-        ["Dlaczego nie automatycznie", reasons.length ? reasons.join("; ") : "wcześniejsze odrzucenie"],
+        ["Wynik automatu i powody", "w panelu weryfikacji"],
       ],
       cta: "Sprawdź i zdecyduj",
     },

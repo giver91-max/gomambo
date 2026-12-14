@@ -94,6 +94,8 @@ export default async function OwnerBookingsPage() {
       selfieUrl: string | null;
       licenceFrontUrl: string | null;
       licenceBackUrl: string | null;
+      /** False while the renter's identity verification is not approved (e.g. after a consent withdrawal). */
+      renterIdentityApproved: boolean;
     }
   >();
   if (activeBookingIds.length > 0) {
@@ -117,12 +119,16 @@ export default async function OwnerBookingsPage() {
       .filter((id): id is string => !!id);
 
     const licenceByRenter = new Map<string, { front: string | null; back: string | null }>();
+    // A failed read says nothing about the renters: the card then does not
+    // claim their identity is unapproved (the action still checks).
+    let identitiesUnknown = false;
     if (pendingRenterIds.length > 0) {
-      const { data: identities } = await adminClient
+      const { data: identities, error: identitiesError } = await adminClient
         .from("identity_verifications")
         .select("user_id, document_path, document_back_path")
         .in("user_id", pendingRenterIds)
         .eq("status", "approved");
+      identitiesUnknown = !!identitiesError;
       for (const identity of identities ?? []) {
         const sign = async (path: string | null) => {
           if (!path) return null;
@@ -144,6 +150,7 @@ export default async function OwnerBookingsPage() {
       let selfieUrl: string | null = null;
       let licenceFrontUrl: string | null = null;
       let licenceBackUrl: string | null = null;
+      let renterIdentityApproved = true;
       if (row.status === "pending_owner") {
         if (row.selfie_path) {
           const { data: signed } = await adminClient.storage
@@ -155,6 +162,9 @@ export default async function OwnerBookingsPage() {
         const licence = renterId ? licenceByRenter.get(renterId) : undefined;
         licenceFrontUrl = licence?.front ?? null;
         licenceBackUrl = licence?.back ?? null;
+        // Only approved identities were read above; one missing here is not
+        // approved now, so the host cannot confirm (decideBookingVerification).
+        renterIdentityApproved = licence !== undefined || identitiesUnknown;
       }
       verificationByBooking.set(row.booking_id, {
         status: row.status,
@@ -163,6 +173,7 @@ export default async function OwnerBookingsPage() {
         selfieUrl,
         licenceFrontUrl,
         licenceBackUrl,
+        renterIdentityApproved,
       });
     }
   }
@@ -291,6 +302,7 @@ export default async function OwnerBookingsPage() {
                     licenceBackUrl={verificationByBooking.get(booking.id)!.licenceBackUrl}
                     faceMatchResult={verificationByBooking.get(booking.id)!.face_match_result}
                     faceMatchScore={verificationByBooking.get(booking.id)!.face_match_score}
+                    renterIdentityApproved={verificationByBooking.get(booking.id)!.renterIdentityApproved}
                   />
                 )}
                 {(booking.status === "accepted" || booking.status === "completed") && (

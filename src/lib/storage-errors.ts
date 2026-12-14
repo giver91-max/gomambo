@@ -23,8 +23,9 @@ export function storageRejection(error: unknown): "too_large" | "bad_type" | "ov
   if (statusCode === "415" || status === 415 || /mime type .* is not supported/i.test(message)) {
     return "bad_type";
   }
-  // The app uploads only into the caller's own folder, so a policy refusal
-  // there is the folder's byte budget.
+  // A refusal by the upload policy. In the four buckets with a byte budget
+  // (0054, 7e) the app uploads only into the caller's own folder, so there
+  // it is the budget; elsewhere it is not (see uploadRefusalMessage).
   if (/row-level security/i.test(message)) {
     return "over_quota";
   }
@@ -36,10 +37,16 @@ export function storageRejection(error: unknown): "too_large" | "bad_type" | "ov
  * caller then shows its usual "check the connection" text). After a deploy
  * these refusals come practically only from a page opened before it, hence
  * "Odśwież stronę".
+ *
+ * `budget: false` for an upload the byte budget does not cover — a bucket
+ * without one (trip-photos, partner-documents) or a folder other than the
+ * caller's own: storage gives the same refusal for a budget and for a folder
+ * the policy does not admit, so only the caller can tell which it was, and
+ * "no space left" would send the person deleting files for nothing.
  */
 export function uploadRefusalMessage(
   error: unknown,
-  o: { fileName: string; maxMb: number; accepts: "photo" | "document" }
+  o: { fileName: string; maxMb: number; accepts: "photo" | "document"; budget?: boolean }
 ): string | null {
   const rejection = storageRejection(error);
   if (rejection === "too_large") {
@@ -49,6 +56,9 @@ export function uploadRefusalMessage(
     return `Plik „${o.fileName}” ma format, którego nie przyjmujemy. Odśwież stronę i wybierz ${
       o.accepts === "document" ? "PDF albo zdjęcie JPG lub PNG" : "zdjęcie JPG lub PNG"
     }.`;
+  }
+  if (rejection === "over_quota" && o.budget === false) {
+    return `Nie zapisaliśmy pliku „${o.fileName}”: brak uprawnień do zapisania go w tym miejscu. Odśwież stronę i spróbuj ponownie, a jeśli to się powtarza, napisz do nas na kontakt@gomambo.pl.`;
   }
   if (rejection === "over_quota") {
     return `Nie zapisaliśmy pliku „${o.fileName}”: to konto wykorzystało już miejsce na pliki tego rodzaju. Usuń niepotrzebne zdjęcia lub dokumenty albo napisz do nas na kontakt@gomambo.pl.`;

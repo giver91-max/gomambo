@@ -180,8 +180,8 @@ export default function PolitykaPrywatnosciPage() {
             wcześniej przez Ciebie pozostają wstrzymane (możesz je wtedy wznowić). Odrzucona
             weryfikacja pozostaje odrzucona. Selfie sprzed odbioru auta, które
             czeka jeszcze na potwierdzenie osoby wydającej auto, zostaje do tego potwierdzenia
-            (już bez wyniku porównania). Wycofanie zgody nie wpływa na zgodność z prawem
-            przetwarzania przed jej wycofaniem.
+            (już bez wyniku porównania) i usuwamy je zaraz po nim. Wycofanie zgody nie wpływa na
+            zgodność z prawem przetwarzania przed jej wycofaniem.
           </p>
           <p>
             Przed odbiorem auta prosimy o nowe selfie. Osoba wydająca auto widzi je razem ze

@@ -31,6 +31,7 @@ export function BiometricConsentWithdrawButton({
   /** A pre-pickup selfie was compared automatically. */
   hasBookingBiometric: boolean;
   hasListedCars: boolean;
+  /** Confirmed rentals not over yet whose pickup details have not been sent. */
   hasUpcomingRentals: boolean;
 }) {
   const router = useRouter();
@@ -99,10 +100,15 @@ export function BiometricConsentWithdrawButton({
                   nowej weryfikacji, jeśli mają oświadczenie o prawie do wynajmu.
                 </li>
               )}
+              {/* What the code enforces: the host cannot confirm the renter
+                  (decideBookingVerification) and the pickup details are held
+                  (sendPickupInstructionsIfDue) until the identity is approved
+                  again — also when the pickup check was confirmed earlier. */}
               {mustReverify && hasUpcomingRentals && (
                 <li>
-                  Masz potwierdzone rezerwacje — przed odbiorem auta weryfikacja musi być znów
-                  zatwierdzona.
+                  Masz potwierdzone rezerwacje — dane do odbioru auta (numer rejestracyjny, miejsce,
+                  kontakt do właściciela) wyślemy dopiero po zatwierdzeniu nowej weryfikacji
+                  tożsamości, także jeśli odbiór był już potwierdzony.
                 </li>
               )}
               <li>Wycofanie nie wpływa na zgodność z prawem przetwarzania przed wycofaniem.</li>

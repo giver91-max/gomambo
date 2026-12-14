@@ -108,13 +108,11 @@ export async function assessIdentity(
 }
 
 /**
- * What the admin queue is told. Says WHICH gate stopped it, so the reviewer
- * knows what to look at instead of re-deriving it from a bare score.
- */
-/**
- * Why the automatic approval did not fire, one plain sentence per failed gate.
- * Shared by the in-app queue entry and the admin e-mail so the two can never
- * disagree about what the reviewer should look at.
+ * Why the automatic approval did not fire, one plain sentence per failed gate,
+ * so the reviewer knows what to look at instead of re-deriving it from a bare
+ * score. Stored only on the verification row (auto_review), which a consent
+ * withdrawal clears — never in the admin queue or an e-mail, which it cannot
+ * reach (see identity-alerts.ts).
  */
 export function assessmentReasons(assessment: IdentityAssessment): string[] {
   const { gates } = assessment;
@@ -184,27 +182,4 @@ function describeFaceProblem({ match }: IdentityAssessment): string {
     return "na dokumencie widać tylko jedno zdjęcie — polskie prawo jazdy ma dwa; sprawdź, czy dokument nie jest zasłonięty i czy to na pewno ta osoba";
   }
   return "na zdjęciu dokumentu jest dodatkowa twarz, której nie dało się porównać — sprawdź, czy w kadrze nie ma innej osoby";
-}
-
-/** "Prawo jazdy ważne do …", or that it could not be read. */
-export function describeExpiry(assessment: IdentityAssessment): string {
-  const { licence } = assessment;
-  if (licence.expiry) return `${licence.expiry}${licence.expired ? " (PRZETERMINOWANE)" : ""}`;
-  if (licence.possiblyIndefinite) {
-    return `pole 4b puste — prawdopodobnie bezterminowe (wymiana do ${INDEFINITE_REPLACE_BY})`;
-  }
-  return "nie odczytano";
-}
-
-export function describeAssessment(assessment: IdentityAssessment): string {
-  const { match } = assessment;
-  const hint =
-    match.score !== null
-      ? ` Automat: zgodność ${match.score.toFixed(1)}%`
-      : " Automat: brak wyniku";
-  const expiry = assessment.licence.expiry
-    ? `, prawo jazdy ważne do ${describeExpiry(assessment)}`
-    : ", daty ważności nie odczytano";
-  const reasons = assessmentReasons(assessment);
-  return `${hint}${expiry}.${reasons.length ? ` Do sprawdzenia: ${reasons.join("; ")}.` : ""}`;
 }

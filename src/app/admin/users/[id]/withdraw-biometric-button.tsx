@@ -16,8 +16,19 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 
-/** For a withdrawal the person asked for by e-mail (kontakt@gomambo.pl). */
-export function WithdrawBiometricButton({ userId }: { userId: string }) {
+/**
+ * For a withdrawal the person asked for by e-mail (kontakt@gomambo.pl).
+ * `identityConsentActive`: the identity verification was made with the
+ * consent still in force; without it only pre-pickup comparisons are
+ * touched (withdrawBiometricConsent), and the dialog says so.
+ */
+export function WithdrawBiometricButton({
+  userId,
+  identityConsentActive,
+}: {
+  userId: string;
+  identityConsentActive: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -49,10 +60,9 @@ export function WithdrawBiometricButton({ userId }: { userId: string }) {
         <AlertDialogHeader>
           <AlertDialogTitle>Wycofać zgodę biometryczną tej osoby?</AlertDialogTitle>
           <AlertDialogDescription>
-            Selfie i wyniki porównań zostaną usunięte. Weryfikacja zatwierdzona albo czekająca
-            na sprawdzenie przejdzie w stan „do powtórzenia”, a opublikowane prywatne auta
-            zostaną wstrzymane; odrzucona pozostanie odrzucona. Użytkownik dostanie e-mail z
-            potwierdzeniem.
+            {identityConsentActive
+              ? "Selfie i wyniki porównań zostaną usunięte. Weryfikacja zatwierdzona albo czekająca na sprawdzenie przejdzie w stan „do powtórzenia”, a opublikowane prywatne auta zostaną wstrzymane; odrzucona pozostanie odrzucona. Użytkownik dostanie e-mail z potwierdzeniem."
+              : "Zgoda dotyczy tylko selfie sprzed odbioru auta: wyniki automatycznych porównań zostaną usunięte, a selfie już potwierdzone — także. Weryfikacja tożsamości i auta tej osoby zostaną bez zmian. Użytkownik dostanie e-mail z potwierdzeniem."}
           </AlertDialogDescription>
         </AlertDialogHeader>
         {error && <p className="text-sm text-destructive">{error}</p>}

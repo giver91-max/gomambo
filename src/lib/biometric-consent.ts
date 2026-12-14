@@ -54,6 +54,77 @@ export async function recordConsentEvent(
 }
 
 /**
+ * A pre-pickup selfie submitted with the biometric consent that was later
+ * withdrawn stays only until the pickup check is confirmed
+ * (withdrawBiometricConsent keeps it, without its score, while the host still
+ * has to look at it). This deletes it right after that confirmation — by the
+ * host or by GoMambo — as the privacy policy (§4) says.
+ *
+ * Withdrawn means: the selfie was sent with the consent, and either the
+ * withdrawal cleared its result ('not_run' never comes from a comparison), or
+ * a withdrawal from the profile or on request was recorded after it (a
+ * comparison that ended in an error has no result to clear). A phone
+ * session's change of mind ('identity_phone') concerns other photos and does
+ * not count. Never throws; a failure is logged and the row keeps its path.
+ */
+export async function purgeWithdrawnPickupSelfie(
+  admin: Admin,
+  bookingId: string,
+  renterId: string
+): Promise<void> {
+  const { data: row, error } = await admin
+    .from("booking_verifications")
+    .select("status, selfie_path, biometric_consent_at, face_match_result")
+    .eq("booking_id", bookingId)
+    .maybeSingle();
+  if (error) {
+    console.error("[biometric-consent] could not read the pickup check", { bookingId, message: error.message });
+    return;
+  }
+  if (!row || row.status !== "approved" || !row.selfie_path || !row.biometric_consent_at) return;
+
+  let withdrawn = row.face_match_result === "not_run";
+  if (!withdrawn) {
+    const { count, error: eventsError } = await admin
+      .from("consent_events")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", renterId)
+      .eq("kind", "biometric")
+      .eq("action", "withdrawn")
+      .in("context", ["profile", "admin_on_request"])
+      .gte("created_at", row.biometric_consent_at);
+    if (eventsError) {
+      console.error("[biometric-consent] could not read the consent history", { bookingId, message: eventsError.message });
+      return;
+    }
+    withdrawn = (count ?? 0) > 0;
+  }
+  if (!withdrawn) return;
+
+  const { error: removeError } = await admin.storage.from("id-documents").remove([row.selfie_path]);
+  if (removeError) {
+    console.error("[biometric-consent] could not remove a confirmed pre-pickup selfie", {
+      bookingId,
+      message: removeError.message,
+    });
+    return;
+  }
+  const { error: updateError } = await admin
+    .from("booking_verifications")
+    .update({
+      selfie_path: null,
+      selfie_purged_at: new Date().toISOString(),
+      face_match_score: null,
+      face_match_result: "not_run",
+    })
+    .eq("booking_id", bookingId)
+    .eq("selfie_path", row.selfie_path);
+  if (updateError) {
+    console.error("[biometric-consent] removed selfie still named by its row", { bookingId, message: updateError.message });
+  }
+}
+
+/**
  * Withdraws the biometric consent of `userId`: the selfie of the identity
  * verification and every automatic comparison result go, the verification
  * becomes 'withdrawn' (to be done again — without face comparison, if the
@@ -64,7 +135,8 @@ export async function recordConsentEvent(
  * The licence photos stay: they are what a human checks, and the consent
  * never covered them. A pre-pickup selfie the host has not decided on yet
  * stays too (without its score) until that decision — the host compares it
- * by eye, which is not biometric processing.
+ * by eye, which is not biometric processing — and goes right after the
+ * confirmation (purgeWithdrawnPickupSelfie).
  */
 export async function withdrawBiometricConsent(
   admin: Admin,

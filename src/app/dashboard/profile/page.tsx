@@ -88,12 +88,15 @@ export default async function ProfilePage() {
         .eq("owner_id", user.id)
         .is("partner_id", null)
         .eq("status", "approved"),
+      // Only those still waiting for their pickup details: those are what a
+      // withdrawal holds back (sendPickupInstructionsIfDue).
       supabase
         .from("bookings")
         .select("id", { count: "exact", head: true })
         .eq("renter_id", user.id)
         .eq("status", "accepted")
-        .gte("end_date", todayInPoland()),
+        .gte("end_date", todayInPoland())
+        .is("pickup_instructions_sent_at", null),
     ]);
   // Exactly as withdrawBiometricConsent decides whether the identity
   // verification is touched at all: the dialog must not announce a

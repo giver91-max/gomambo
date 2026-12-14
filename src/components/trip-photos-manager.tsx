@@ -181,7 +181,8 @@ function PhotoStageSection({
           if (uploadError) {
             console.error("trip photos: upload failed", uploadError);
             setError(
-              uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 5, accepts: "photo" }) ??
+              // No byte budget on trip-photos: a policy refusal is not "no space".
+              uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 5, accepts: "photo", budget: false }) ??
                 `Nie udało się wgrać zdjęcia „${file.name}”. Sprawdź internet i spróbuj ponownie.`
             );
             continue;

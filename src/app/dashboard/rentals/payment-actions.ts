@@ -30,7 +30,11 @@ import { formatZl } from "@/lib/deposit";
 import { escapeHtml } from "@/lib/html";
 import { PARTNER_EXTENSION_REFUSAL } from "@/lib/partner";
 import { maintenanceBlocksBooking, maintenanceBlocksSettlement } from "@/lib/maintenance";
-import { getOwnerPayoutAccount } from "@/lib/owner-payout";
+import {
+  getOwnerPayoutAccount,
+  OWNER_PAYOUT_UNAVAILABLE,
+  requestOwnerPayoutSetup,
+} from "@/lib/owner-payout";
 
 /**
  * What this booking costs, in the order of trust: the amounts locked on the
@@ -70,6 +74,44 @@ async function resolveBookingAmounts(
   return { commission, gross };
 }
 
+type BookingCar = { brand: string; model: string; price_per_day: number; price_per_month: number | null };
+
+const CAR_CHECK_FAILED = "Nie udało się sprawdzić auta. Spróbuj ponownie za chwilę.";
+const CAR_GONE =
+  "Tego auta nie ma już w GoMambo, więc tej rezerwacji nie da się opłacić. Napisz do nas przez czat — pomożemy.";
+
+/**
+ * The car of a booking whose renter was just checked (renter_id === user.id),
+ * read with the service role. The cars SELECT policy hides a listing that is
+ * paused or back in review, and an accepted booking stays valid and payable
+ * then — through the renter's session the embed came back null, and the
+ * renter was told the owner's payouts were not set up.
+ */
+async function readBookingCar(carId: string): Promise<{ car: BookingCar; error?: never } | { car?: never; error: string }> {
+  const { data, error } = await createAdminClient()
+    .from("cars")
+    .select("brand, model, price_per_day, price_per_month")
+    .eq("id", carId)
+    .maybeSingle();
+  if (error) {
+    console.error("[payment] could not read the booking's car", { carId, code: error.code });
+    return { error: CAR_CHECK_FAILED };
+  }
+  if (!data) return { error: CAR_GONE };
+  return { car: data };
+}
+
+/**
+ * Why a renter's payment cannot start while the owner's payouts are not set
+ * up. The owner gets a notice (at most once a day, requestOwnerPayoutSetup),
+ * and the renter hears about it only when it really exists.
+ */
+function payoutMissingMessage(lead: string, ownerAsked: boolean, tail: string): string {
+  return `Konfiguracja wypłat po stronie wynajmującego nie jest jeszcze ukończona, więc ${lead}.${
+    ownerAsked ? " Poprosiliśmy wynajmującego o dokończenie konfiguracji wypłat." : ""
+  } ${tail}`;
+}
+
 export async function createBookingCheckoutSession(
   bookingId: string
 ): Promise<{ error: string | null }> {
@@ -88,9 +130,8 @@ export async function createBookingCheckoutSession(
   const { data: booking } = await supabase
     .from("bookings")
     .select(
-      `id, owner_id, renter_id, status, payment_status, start_date, end_date,
-       stripe_checkout_session_id, total_price, platform_fee_amount,
-       cars(brand, model, price_per_day, price_per_month)`
+      `id, car_id, owner_id, renter_id, status, payment_status, start_date, end_date,
+       stripe_checkout_session_id, total_price, platform_fee_amount`
     )
     .eq("id", bookingId)
     .single();
@@ -105,22 +146,26 @@ export async function createBookingCheckoutSession(
     return { error: "Ta rezerwacja została już opłacona." };
   }
 
-  const car = booking.cars as unknown as {
-    brand: string;
-    model: string;
-    price_per_day: number;
-    price_per_month: number | null;
-  } | null;
+  // A paused or taken-down car does not block the payment: the accepted
+  // booking stays valid.
+  const carRead = await readBookingCar(booking.car_id);
+  if (carRead.error !== undefined) return { error: carRead.error };
+  const car = carRead.car;
 
   // Service role: since 0054 a renter's session cannot read the owner's
   // profile row, and the payout account must never reach the browser.
   const ownerPayout = await getOwnerPayoutAccount(createAdminClient(), booking.owner_id);
-  if (!car || !ownerPayout?.stripe_connect_account_id || !ownerPayout.stripe_connect_onboarded) {
+  if (ownerPayout.kind === "unavailable") return { error: OWNER_PAYOUT_UNAVAILABLE };
+  if (ownerPayout.kind === "missing") {
     // "Spróbuj później" was a false promise: nothing about waiting fixes
     // this, so the renter had no way forward at all and no idea why.
+    const ownerAsked = await requestOwnerPayoutSetup(createAdminClient(), booking.owner_id);
     return {
-      error:
-        "Wynajmujący nie dokończył konfiguracji wypłat, więc nie możemy przyjąć płatności za to auto. Daliśmy mu znać — napisz do nas, jeśli zależy Ci na tym terminie.",
+      error: payoutMissingMessage(
+        "nie możemy teraz przyjąć płatności za to auto",
+        ownerAsked,
+        "Napisz do nas, jeśli zależy Ci na tym terminie."
+      ),
     };
   }
 
@@ -178,7 +223,7 @@ export async function createBookingCheckoutSession(
   // a price the owner changed afterwards. Older bookings predate the lock
   // and still have to be priced from the listing.
   const { commission: platformFee, gross } = await resolveBookingAmounts(booking, car, bookingId);
-  const ownerAccountId = ownerPayout.stripe_connect_account_id;
+  const ownerAccountId = ownerPayout.accountId;
   const renterEmail = user.email ?? "";
 
   // The deposit is not part of this payment any more: it is paid on its own,
@@ -249,9 +294,8 @@ export async function declareBankTransfer(bookingId: string): Promise<{ error: s
   const { data: booking } = await supabase
     .from("bookings")
     .select(
-      `id, owner_id, renter_id, status, payment_status, start_date, end_date,
-       stripe_checkout_session_id, total_price, platform_fee_amount,
-       cars(brand, model, price_per_day, price_per_month)`
+      `id, car_id, owner_id, renter_id, status, payment_status, start_date, end_date,
+       stripe_checkout_session_id, total_price, platform_fee_amount`
     )
     .eq("id", bookingId)
     .single();
@@ -266,13 +310,11 @@ export async function declareBankTransfer(bookingId: string): Promise<{ error: s
     return { error: "Ta rezerwacja została już opłacona." };
   }
 
-  const car = booking.cars as unknown as {
-    brand: string;
-    model: string;
-    price_per_day: number;
-    price_per_month: number | null;
-  } | null;
-  if (!car) return { error: "Nie znaleziono auta." };
+  // Service role, as in createBookingCheckoutSession: a paused car still
+  // has a payable booking.
+  const carRead = await readBookingCar(booking.car_id);
+  if (carRead.error !== undefined) return { error: carRead.error };
+  const car = carRead.car;
 
   const { commission, gross } = await resolveBookingAmounts(booking, car, bookingId);
 
@@ -618,8 +660,7 @@ export async function requestBookingExtension(
   const { data: booking } = await supabase
     .from("bookings")
     .select(
-      `id, car_id, owner_id, renter_id, status, payment_status, start_date, end_date, total_price,
-       cars(brand, model, price_per_day, price_per_month)`
+      `id, car_id, owner_id, renter_id, status, payment_status, start_date, end_date, total_price`
     )
     .eq("id", bookingId)
     .single();
@@ -675,17 +716,18 @@ export async function requestBookingExtension(
     return { error: "Te dodatkowe dni są już zarezerwowane przez kogoś innego." };
   }
 
-  const car = booking.cars as unknown as {
-    brand: string;
-    model: string;
-    price_per_day: number;
-    price_per_month: number | null;
-  } | null;
+  const carRead = await readBookingCar(booking.car_id);
+  if (carRead.error !== undefined) return { error: carRead.error };
+  const car = carRead.car;
 
   // Service role, as in createBookingCheckoutSession.
   const ownerPayout = await getOwnerPayoutAccount(createAdminClient(), booking.owner_id);
-  if (!car || !ownerPayout?.stripe_connect_account_id || !ownerPayout.stripe_connect_onboarded) {
-    return { error: "Właściciel nie ukończył konfiguracji wypłat. Spróbuj ponownie później." };
+  if (ownerPayout.kind === "unavailable") return { error: OWNER_PAYOUT_UNAVAILABLE };
+  if (ownerPayout.kind === "missing") {
+    const ownerAsked = await requestOwnerPayoutSetup(createAdminClient(), booking.owner_id);
+    return {
+      error: payoutMissingMessage("przedłużenia nie da się teraz opłacić", ownerAsked, "Napisz do nas przez czat."),
+    };
   }
 
   const pricePerDay = Number(car.price_per_day);
@@ -793,7 +835,7 @@ export async function requestBookingExtension(
 
   const checkoutResult = await createRentalCheckoutSession({
     bookingId,
-    ownerStripeAccountId: ownerPayout.stripe_connect_account_id,
+    ownerStripeAccountId: ownerPayout.accountId,
     totalPricePln: additionalGross,
     platformFeePln: platformFee,
     description: `Przedłużenie wynajmu: ${car.brand} ${car.model}`,
@@ -835,16 +877,16 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
     .from("booking_extra_charges")
     .select(
       `id, booking_id, amount_pln, reason, status, stripe_checkout_session_id,
-       bookings(renter_id, owner_id, payment_status, cars(brand, model))`
+       bookings(car_id, renter_id, owner_id, payment_status)`
     )
     .eq("id", extraChargeId)
     .single();
 
   const booking = extraCharge?.bookings as unknown as {
+    car_id: string;
     renter_id: string;
     owner_id: string;
     payment_status: PaymentStatus;
-    cars: { brand: string; model: string } | null;
   } | null;
 
   if (!extraCharge || !booking || booking.renter_id !== user.id) {
@@ -855,10 +897,27 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
   if (extraCharge.status !== "requested") {
     return { error: "Ta dopłata została już opłacona lub anulowana." };
   }
+  // Service role, as in readBookingCar: a paused car still has a payable
+  // booking, and its charges with it.
+  const { data: chargeCar, error: chargeCarError } = await createAdminClient()
+    .from("cars")
+    .select("brand, model")
+    .eq("id", booking.car_id)
+    .maybeSingle();
+  if (chargeCarError) {
+    console.error("[payment] could not read the charge's car", { carId: booking.car_id, code: chargeCarError.code });
+    return { error: CAR_CHECK_FAILED };
+  }
+  if (!chargeCar) return { error: CAR_GONE };
+
   // Service role, as in createBookingCheckoutSession.
   const ownerPayout = await getOwnerPayoutAccount(createAdminClient(), booking.owner_id);
-  if (!booking.cars || !ownerPayout?.stripe_connect_account_id || !ownerPayout.stripe_connect_onboarded) {
-    return { error: "Konfiguracja wypłat właściciela nie jest jeszcze ukończona." };
+  if (ownerPayout.kind === "unavailable") return { error: OWNER_PAYOUT_UNAVAILABLE };
+  if (ownerPayout.kind === "missing") {
+    const ownerAsked = await requestOwnerPayoutSetup(createAdminClient(), booking.owner_id);
+    return {
+      error: payoutMissingMessage("tej dopłaty nie da się teraz opłacić", ownerAsked, "Napisz do nas przez czat."),
+    };
   }
 
   // This action deliberately re-creates the session on every click, so the
@@ -885,7 +944,7 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
       await notifyUser({
         userId: booking.owner_id,
         type: "extra_charge_requested",
-        subject: `Dopłata opłacona: ${booking.cars.brand} ${booking.cars.model}`,
+        subject: `Dopłata opłacona: ${chargeCar.brand} ${chargeCar.model}`,
         body: `Najemca opłacił dodatkową opłatę ${formatZl(Number(extraCharge.amount_pln))}.`,
         emailHtml: `
           <p>Najemca opłacił zgłoszoną przez Ciebie dodatkową opłatę na GoMambo.</p>
@@ -903,9 +962,9 @@ export async function payExtraCharge(extraChargeId: string): Promise<{ error: st
   const checkoutResult = await createExtraChargeCheckoutSession({
     bookingId: extraCharge.booking_id,
     extraChargeId: extraCharge.id,
-    ownerStripeAccountId: ownerPayout.stripe_connect_account_id,
+    ownerStripeAccountId: ownerPayout.accountId,
     amountPln: Number(extraCharge.amount_pln),
-    description: `Dodatkowa opłata: ${booking.cars.brand} ${booking.cars.model}`,
+    description: `Dodatkowa opłata: ${chargeCar.brand} ${chargeCar.model}`,
     renterEmail: user.email ?? "",
     successUrl: `${SITE_URL}/dashboard/rentals?extra_charge=success`,
     cancelUrl: `${SITE_URL}/dashboard/rentals?extra_charge=cancelled`,

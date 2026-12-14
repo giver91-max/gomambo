@@ -13,6 +13,7 @@ import { ModerationReasonFields } from "@/components/moderation-reason-fields";
 import { defaultGround, type ModerationGround } from "@/lib/moderation-statement";
 import { formatPriceZl } from "@/lib/money-format";
 import { formatDatePl, todayInPoland } from "@/lib/calendar";
+import { revertIsTakedown } from "./approval-gate";
 import type { CarStatus, RentalRightSource } from "@/types/database";
 
 const RENTAL_RIGHT_SOURCE_LABELS: Record<RentalRightSource, string> = {
@@ -154,8 +155,9 @@ export function CarReviewCard({
   const canApprove = missing.length === 0;
   // Taking a car out of the catalogue (or out of a pause its owner could
   // lift) is a moderation decision with a statement of reasons; a rejected
-  // car, or one still waiting for its owner's statement, was never public.
-  const isTakedown = car.status === "approved" || (car.status === "paused" && !awaitingOwnerStatement);
+  // car, or one the database paused (a "Wstrzymane: …" marker), was not in
+  // the catalogue. The same rule as revertCarToPending.
+  const isTakedown = revertIsTakedown(car);
 
   // On an error the card is NOT refreshed: the car may have changed status
   // meanwhile (e.g. paused by the database), and a refresh would drop it from
@@ -425,7 +427,13 @@ export function CarReviewCard({
         )}
 
         {car.status !== "pending" && !isTakedown && (
-          <div className="pt-2">
+          <div className="space-y-1 pt-2">
+            {car.status === "paused" && (
+              <p className="text-xs text-muted-foreground">
+                Auto wstrzymane przez system nie było w katalogu — cofnięcie do oczekujących nie
+                wysyła właścicielowi uzasadnienia decyzji.
+              </p>
+            )}
             <Button
               onClick={handleRevertToPending}
               disabled={isPending}

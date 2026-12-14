@@ -21,10 +21,10 @@ import {
 import { existingContentReportId, recordModerationDecision } from "@/lib/moderation-log";
 import type { PartnerStatus } from "@/types/database";
 import {
-  isAwaitingOwnerStatement,
   missingForApproval,
   PARTNER_INACTIVE_REASON,
   RENTAL_RIGHT_PENDING_REASON,
+  revertIsTakedown,
 } from "./approval-gate";
 
 // Every action here returns the problem instead of throwing it: in production
@@ -299,8 +299,10 @@ export async function rejectCar(
  * decision (DSA art. 17): a reason and a ground are required, the owner gets
  * the statement of reasons and the reason stays on the car (the database
  * keeps an admin's explicit reason on the way into review, 0054). A rejected
- * car, or one still waiting for its owner's rental-right statement, was
- * never public: it just goes back to review, without a mail.
+ * car, or one the database paused (any "Wstrzymane: …" marker), was not in
+ * the catalogue: it just goes back to review with no reason and no mail
+ * (revertIsTakedown). The admin's session moves it; enforce_car_update_rules
+ * lets an admin send any car to 'pending' and keeps a null reason null.
  */
 export async function revertCarToPending(
   carId: string,
@@ -320,8 +322,7 @@ export async function revertCarToPending(
   if (!current) return { error: "Nie ma takiego auta — mogło zostać usunięte. Odśwież stronę." };
   if (current.status === "pending") return { error: "To auto już czeka na weryfikację." };
 
-  const takedown =
-    current.status === "approved" || (current.status === "paused" && !isAwaitingOwnerStatement(current));
+  const takedown = revertIsTakedown(current);
   const takedownReason = reason.trim();
   let takedownGround: ModerationGround | null = null;
   if (takedown) {

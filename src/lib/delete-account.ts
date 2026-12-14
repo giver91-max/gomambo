@@ -193,9 +193,13 @@ export async function purgeUserDataAndDeleteAccount(
     if (imagePaths.length > 0) {
       await admin.storage.from("car-images").remove(imagePaths);
     }
-    const carPrivate = car.car_private as unknown as {
-      insurance_document_path: string | null;
-    } | null;
+    // One-to-one, so PostgREST returns an object — but an array is read the
+    // same way, rather than silently keeping the file.
+    const embedded = car.car_private as unknown as
+      | { insurance_document_path: string | null }
+      | { insurance_document_path: string | null }[]
+      | null;
+    const carPrivate = Array.isArray(embedded) ? embedded[0] : embedded;
     if (isDeletableCarFilePath(carPrivate?.insurance_document_path, car.id)) {
       await admin.storage.from("car-insurance").remove([carPrivate.insurance_document_path]);
     }

@@ -14,6 +14,7 @@ import { identityCheckMessage } from "@/lib/identity-check-limits";
 import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
 import { rekognitionImageProblem } from "@/lib/verification-image";
 import { retireUnfinishedHandoffs } from "@/lib/verification-handoff";
+import { sendHeldPickupInstructions } from "@/lib/pickup-instructions";
 
 type Slot = "front" | "back" | "selfie";
 
@@ -275,6 +276,10 @@ export async function submitIdentityVerification(
     previouslyRejected,
     previousRejectionReason: existing?.rejection_reason,
   });
+
+  // Pickup details held back while the identity was not approved (after a
+  // consent withdrawal) go out now.
+  if (autoApproved) await sendHeldPickupInstructions(admin, user.id);
 
   revalidatePath("/dashboard/profile");
   return { error: null, approved: autoApproved };

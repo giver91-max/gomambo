@@ -93,13 +93,22 @@ export default async function AdminUserDetailPage({
   }
 
   const admin = createAdminClient();
-  const [{ data: authUser }, overrideResult] = await Promise.all([
+  const [{ data: authUser }, overrideResult, { data: pickupBiometric }] = await Promise.all([
     admin.auth.admin.getUserById(params.id),
     admin
       .from("owner_commission_overrides")
       .select("commission_rate, commission_rate_until")
       .eq("owner_id", params.id)
       .maybeSingle(),
+    // A pre-pickup selfie compared automatically: withdrawBiometricConsent
+    // handles it too, with or without an identity verification on file. The
+    // same rows it touches (a score, or a match/no-match result).
+    admin
+      .from("booking_verifications")
+      .select("booking_id, bookings!inner(renter_id)")
+      .eq("bookings.renter_id", params.id)
+      .or("face_match_score.not.is.null,face_match_result.in.(match,no_match)")
+      .limit(1),
   ]);
   const email = authUser?.user?.email ?? "";
   // Supabase refuses this account's password until the sign-up link is
@@ -120,6 +129,15 @@ export default async function AdminUserDetailPage({
   const commissionNotice = searchParams?.commission
     ? commissionNotices[searchParams.commission] ?? null
     : null;
+
+  // Exactly what withdrawBiometricConsent would act on: an identity
+  // verification made with the consent still in force, or a compared
+  // pre-pickup selfie.
+  const identityConsentActive =
+    !!verification?.biometric_consent_at &&
+    !verification.biometric_consent_withdrawn_at &&
+    verification.status !== "withdrawn";
+  const canWithdrawBiometric = identityConsentActive || (pickupBiometric?.length ?? 0) > 0;
 
   return (
     <div className="mx-auto max-w-2xl space-y-6">
@@ -296,12 +314,12 @@ export default async function AdminUserDetailPage({
               >
                 Zobacz w panelu weryfikacji →
               </Link>
-              {verification.biometric_consent_at &&
-                !verification.biometric_consent_withdrawn_at &&
-                verification.status !== "withdrawn" && (
-                  <WithdrawBiometricButton userId={params.id} />
-                )}
             </>
+          )}
+          {/* Outside the branch above: a consent given only at a pickup
+              exists without any identity verification on file. */}
+          {canWithdrawBiometric && (
+            <WithdrawBiometricButton userId={params.id} identityConsentActive={identityConsentActive} />
           )}
         </CardContent>
       </Card>

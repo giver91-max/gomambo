@@ -9,11 +9,11 @@ import { notifyUser } from "@/lib/notify-user";
 import { escapeHtml } from "@/lib/html";
 import { SITE_URL } from "@/lib/site";
 import { sendPickupInstructionsIfDue } from "@/lib/pickup-instructions";
-import { raiseToGoMambo } from "@/lib/booking-verification";
+import { raiseToGoMambo, RENTER_IDENTITY_NOT_APPROVED } from "@/lib/booking-verification";
 import { depositHoldsPickup } from "@/lib/deposit-service";
 import type { FaceMatchResult } from "@/types/database";
 import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
-import { recordConsentEvent } from "@/lib/biometric-consent";
+import { purgeWithdrawnPickupSelfie, recordConsentEvent } from "@/lib/biometric-consent";
 import { claimIdentityCheck } from "@/lib/identity-check-attempts";
 import { identityCheckMessage } from "@/lib/identity-check-limits";
 import { rekognitionImageProblem, sniffImageFormat } from "@/lib/verification-image";
@@ -276,6 +276,18 @@ export async function decideBookingVerification(
   const admin = createAdminClient();
 
   if (decision === "approve") {
+    const { data: renterIdentity, error: identityError } = await admin
+      .from("identity_verifications")
+      .select("status")
+      .eq("user_id", booking.renter_id)
+      .maybeSingle();
+    if (identityError) {
+      return { error: "Nie udało się sprawdzić weryfikacji najemcy. Spróbuj ponownie za chwilę." };
+    }
+    if (renterIdentity?.status !== "approved") {
+      return { error: RENTER_IDENTITY_NOT_APPROVED };
+    }
+
     const { data: approved } = await admin
       .from("booking_verifications")
       .update({
@@ -291,6 +303,9 @@ export async function decideBookingVerification(
     if (!approved) {
       return { error: "Nie ma czego potwierdzać — odśwież stronę." };
     }
+
+    // A selfie whose consent was withdrawn was kept only for this decision.
+    await purgeWithdrawnPickupSelfie(admin, bookingId, booking.renter_id);
 
     // "Wszystko gotowe" only when it is: an unpaid deposit holds the pickup
     // details back just as the verification did (sendPickupInstructionsIfDue).

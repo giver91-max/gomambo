@@ -16,6 +16,7 @@ import {
   OWNER_TERMS_MISSING,
   PARTNER_INACTIVE_REASON,
   RENTAL_RIGHT_PENDING_REASON,
+  revertIsTakedown,
   type ApprovalFacts,
 } from "../../src/app/admin/cars/approval-gate.ts";
 import { CURRENT_TERMS_VERSION, hasAcceptedCurrentTerms } from "../../src/lib/terms.ts";
@@ -73,6 +74,26 @@ test("only a paused car with the exact marker waits for its owner's statement", 
   assert.equal(isAwaitingOwnerStatement({ status: "paused", rejection_reason: null }), false);
   assert.equal(isAwaitingOwnerStatement({ status: "pending", rejection_reason: RENTAL_RIGHT_PENDING_REASON }), false);
   assert.equal(isAwaitingOwnerStatement({ status: "paused", rejection_reason: PARTNER_INACTIVE_REASON }), false);
+});
+
+test("only a car that was in the catalogue (or could return by itself) is taken down", () => {
+  assert.equal(revertIsTakedown({ status: "approved", rejection_reason: null }), true);
+  // Paused by its owner: "Wznów" would publish it.
+  assert.equal(revertIsTakedown({ status: "paused", rejection_reason: null }), true);
+  // Paused by the database: never in the catalogue meanwhile — a plain revert.
+  for (const marker of [
+    RENTAL_RIGHT_PENDING_REASON,
+    PARTNER_INACTIVE_REASON,
+    "Wstrzymane: wygasła polisa OC lub badanie techniczne — dodaj aktualny dokument w edycji auta.",
+  ]) {
+    assert.equal(revertIsTakedown({ status: "paused", rejection_reason: marker }), false, marker);
+  }
+  assert.equal(revertIsTakedown({ status: "rejected", rejection_reason: "Brak zdjęć" }), false);
+  // The review card and the server action use the same rule.
+  const card = readFileSync(join(ROOT, "src/app/admin/cars/car-review-card.tsx"), "utf8");
+  const actions = readFileSync(join(ROOT, "src/app/admin/cars/actions.ts"), "utf8");
+  assert.match(card, /const isTakedown = revertIsTakedown\(car\);/);
+  assert.match(actions, /const takedown = revertIsTakedown\(current\);/);
 });
 
 test("hasAcceptedCurrentTerms accepts only the version in force", () => {

@@ -13,12 +13,10 @@ const CONNECTION_FAILED =
 
 export function InsuranceManager({
   carId,
-  ownerId,
   initialUrl,
   initialIsPdf,
 }: {
   carId: string;
-  ownerId: string;
   initialUrl: string | null;
   initialIsPdf: boolean;
 }) {
@@ -51,7 +49,19 @@ export function InsuranceManager({
         const uploadIsPdf = upload.type === "application/pdf" || /\.pdf$/i.test(upload.name);
 
         const supabase = createClient();
-        const path = `${ownerId}/${carId}/${crypto.randomUUID()}.${fileExtension(upload, uploadIsPdf ? "pdf" : "jpg")}`;
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user) {
+          setError("Sesja wygasła. Zaloguj się ponownie.");
+          return;
+        }
+        // Into the uploader's OWN folder — the only one the storage policy
+        // lets a session write to. For the owner that is the car's folder; an
+        // admin editing someone else's car uploads into their own, and
+        // setCarInsuranceDocument moves the file to the owner (photo-manager
+        // does the same for photos).
+        const path = `${user.id}/${carId}/${crypto.randomUUID()}.${fileExtension(upload, uploadIsPdf ? "pdf" : "jpg")}`;
 
         const { error: uploadError } = await supabase.storage
           .from("car-insurance")
@@ -80,9 +90,10 @@ export function InsuranceManager({
           );
         }
 
+        // Where the server stored it: an admin's upload was moved to the owner.
         const { data: signed } = await supabase.storage
           .from("car-insurance")
-          .createSignedUrl(path, 60 * 5);
+          .createSignedUrl(result.path ?? path, 60 * 5);
         setUrl(signed?.signedUrl ?? null);
         setIsPdf(uploadIsPdf);
       } catch (err) {

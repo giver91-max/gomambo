@@ -60,7 +60,8 @@ export function PartnerDocuments({
           // Storage answers in English ("Failed to fetch"); logged, not shown.
           console.error("partner documents: upload failed", uploadError);
           setError(
-            uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 10, accepts: "document" }) ??
+            // No byte budget on partner-documents: a policy refusal is not "no space".
+            uploadRefusalMessage(uploadError, { fileName: file.name, maxMb: 10, accepts: "document", budget: false }) ??
               "Nie udało się wgrać pliku — sprawdź połączenie z internetem i spróbuj ponownie."
           );
           return;

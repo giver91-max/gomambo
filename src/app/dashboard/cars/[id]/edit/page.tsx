@@ -238,7 +238,6 @@ export default async function EditCarPage({
         <h2 className="font-semibold">Polisa OC</h2>
         <InsuranceManager
           carId={car.id}
-          ownerId={car.owner_id}
           initialUrl={insuranceUrl}
           initialIsPdf={insuranceIsPdf}
         />

@@ -68,6 +68,13 @@ export default async function VerifyHandoffPage({ params }: { params: { token: s
             handoff.biometric_consent &&
             !!(handoff.document_front_path || handoff.document_back_path || handoff.selfie_path)
           }
+          // The reverse: photos taken without the consent, never checked on
+          // arrival. Ticking the consent takes them again
+          // (restartHandoffWithConsent).
+          photosTakenWithoutConsent={
+            !handoff.biometric_consent &&
+            !!(handoff.document_front_path || handoff.document_back_path || handoff.selfie_path)
+          }
         />
       </div>
     </div>

@@ -380,16 +380,18 @@ export function EditCarForm({
       {state.success && !state.error && (
         <p
           className={
-            state.backToReview
+            state.backToReview || state.notice
               ? "rounded-lg border border-yellow-600/30 bg-yellow-600/10 p-3 text-sm text-yellow-700 dark:text-yellow-400"
               : "text-sm text-muted-foreground"
           }
         >
-          {state.backToReview
-            ? "Zapisano zmiany. Auto wróciło do sprawdzenia przez GoMambo, bo zmieniły się dane, które sprawdzamy przed publikacją. Do czasu ponownego zatwierdzenia nie będzie widoczne w katalogu — damy znać mailem."
-            : state.stayedApproved
-              ? "Zapisano zmiany. Ogłoszenie nie wymaga ponownego sprawdzenia."
-              : "Zapisano zmiany."}
+          {state.notice
+            ? state.notice
+            : state.backToReview
+              ? "Zapisano zmiany. Auto wróciło do sprawdzenia przez GoMambo, bo zmieniły się dane, które sprawdzamy przed publikacją. Do czasu ponownego zatwierdzenia nie będzie widoczne w katalogu — damy znać mailem."
+              : state.stayedApproved
+                ? "Zapisano zmiany. Ogłoszenie nie wymaga ponownego sprawdzenia."
+                : "Zapisano zmiany."}
         </p>
       )}
 

@@ -54,6 +54,18 @@ test("the renter's payment paths read the owner's payout account with the servic
   assert.ok(payment);
   assert.doesNotMatch(payment.text, /stripe_connect_account_id, stripe_connect_onboarded\)\)/);
   assert.equal(payment.text.match(/getOwnerPayoutAccount\(createAdminClient\(\), booking\.owner_id\)/g)?.length, 3);
+  // The car too: the renter's session no longer sees a car out of the
+  // catalogue, and a car that is gone is not "payout setup missing".
+  assert.doesNotMatch(payment.text, /cars\(brand, model, price_per_day/);
+  assert.match(payment.text, /async function readBookingCar[\s\S]*?createAdminClient\(\)\s*\.from\("cars"\)/);
+  // A failed read is not a missing setup; the renter hears that the
+  // wynajmujący was asked only when the notice really exists.
+  assert.equal(payment.text.match(/kind === "unavailable"/g)?.length, 3);
+  assert.equal(payment.text.match(/await requestOwnerPayoutSetup\(createAdminClient\(\), booking\.owner_id\)/g)?.length, 3);
+  const lib = files.find(({ rel }) => rel === "src/lib/owner-payout.ts");
+  assert.ok(lib);
+  assert.match(lib.text, /\.gte\("created_at"/, "at most one notice a day");
+  assert.match(lib.text, /type: "payment_failed"/);
 });
 
 test("counterparty names come from profile_cards", () => {

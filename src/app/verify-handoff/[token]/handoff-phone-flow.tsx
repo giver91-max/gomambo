@@ -9,6 +9,7 @@ import { SelfieCapture } from "@/components/selfie-capture";
 import {
   claimHandoff,
   finalizeHandoff,
+  restartHandoffWithConsent,
   restartHandoffWithoutConsent,
   retrySelfieVerification,
   sendHandoffCode,
@@ -78,6 +79,7 @@ export function HandoffPhoneFlow({
   maskedEmail,
   savedPhotos,
   photosCheckedWithConsent,
+  photosTakenWithoutConsent,
 }: {
   token: string;
   initialStatus: HandoffStatus;
@@ -86,6 +88,8 @@ export function HandoffPhoneFlow({
   savedPhotos: { front: boolean; back: boolean; selfie: boolean };
   /** Those photos were already checked by AWS Rekognition with the biometric consent. */
   photosCheckedWithConsent: boolean;
+  /** Those photos were taken without the consent, so nothing checked them on arrival. */
+  photosTakenWithoutConsent: boolean;
 }) {
   const [step, setStep] = useState<Step>(stepFromStatus(initialStatus));
   // Where the steps pick up after the consent screen. A reload — the camera
@@ -340,7 +344,12 @@ export function HandoffPhoneFlow({
     // them (restartHandoffWithoutConsent): the photos a human then reviews
     // never went to AWS, as the final screen says.
     const restartWithoutConsent = photosCheckedWithConsent && !consentGiven;
-    const startAt = restartWithoutConsent ? "front" : resumeAt;
+    // And the reverse (restartHandoffWithConsent): an automatic approval
+    // must rest only on photos checked on arrival, so photos taken without
+    // the consent are taken again once it is given.
+    const restartWithConsent = photosTakenWithoutConsent && consentGiven;
+    const restart = restartWithoutConsent || restartWithConsent;
+    const startAt = restart ? "front" : resumeAt;
     return (
       <div className="flex flex-col items-center gap-4 text-center">
         <h1 className="text-2xl font-bold">Porównanie twarzy — zgoda (dobrowolna)</h1>
@@ -378,6 +387,15 @@ export function HandoffPhoneFlow({
               " Jeśli przejdziesz dalej bez porównania twarzy, usuniemy je i zrobisz je od nowa — nowych zdjęć nie wyślemy do Amazon Web Services."}
           </p>
         )}
+        {photosTakenWithoutConsent && (
+          <p className="text-sm text-muted-foreground">
+            Zdjęcia zrobione wcześniej w tej sesji zostały zapisane bez zgody na porównanie twarzy,
+            więc automat ich nie sprawdzał.
+            {restartWithConsent
+              ? " Jeśli przejdziesz dalej ze zgodą, usuniemy je i zrobisz je od nowa — każde nowe zdjęcie sprawdzi automat."
+              : " Jeśli zaznaczysz zgodę, zrobisz je od nowa."}
+          </p>
+        )}
         {startAt !== "front" && (
           <p className="text-sm text-muted-foreground">
             {startAt === "back"
@@ -394,11 +412,13 @@ export function HandoffPhoneFlow({
           className="w-full"
           disabled={isPending}
           onClick={() => {
-            if (restartWithoutConsent) {
+            if (restart) {
               setError(null);
               startTransition(async () => {
                 try {
-                  const result = await restartHandoffWithoutConsent(token);
+                  const result = restartWithConsent
+                    ? await restartHandoffWithConsent(token)
+                    : await restartHandoffWithoutConsent(token);
                   if (result.error) {
                     setError(result.error);
                     return;
@@ -422,10 +442,10 @@ export function HandoffPhoneFlow({
             runFinalize(true);
           }}
         >
-          {consentGiven
-            ? "Dalej"
-            : isPending && restartWithoutConsent
-              ? "Usuwanie zdjęć…"
+          {isPending && restart
+            ? "Usuwanie zdjęć…"
+            : consentGiven
+              ? "Dalej"
               : "Dalej bez porównania twarzy"}
         </Button>
       </div>

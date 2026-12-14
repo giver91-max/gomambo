@@ -50,6 +50,8 @@ export type EditCarState = {
   backToReview?: boolean;
   /** A published (or paused) car was saved and stayed as it was. */
   stayedApproved?: boolean;
+  /** Said instead of the standard success line (an admin's save that moved the car). */
+  notice?: string;
 };
 
 // Shown instead of the database's own (English) error text; the details go
@@ -359,9 +361,41 @@ export async function updateCarDetails(
   }
   if (wasApproved && saved?.status === "paused" && saved.rejection_reason === DOCUMENTS_EXPIRED_REASON) {
     revalidatePath(`/dashboard/cars/${carId}/edit`);
+    if (await carDocumentsExpired(supabase, carId)) {
+      return {
+        error:
+          "Zapisano, ale auto zostało wstrzymane: data ważności OC lub przeglądu już minęła. Wpisz aktualną datę, żeby je przywrócić.",
+      };
+    }
+    // The dates on record are valid now, but nothing lifts GoMambo's marker
+    // by itself: an admin's session never sends a car back to review
+    // (OWN-12), the owner cannot resume past the marker (0051) and approveCar
+    // takes only a car in review. So the car goes to the review queue here,
+    // through the admin's session (enforce_car_update_rules lets an admin
+    // send any car to 'pending', and the reason goes with the move).
+    const { data: moved, error: moveError } = await supabase
+      .from("cars")
+      .update({ status: "pending", rejection_reason: null })
+      .eq("id", carId)
+      .eq("status", "paused")
+      .eq("rejection_reason", DOCUMENTS_EXPIRED_REASON)
+      .select("status")
+      .maybeSingle();
+    if (moveError || moved?.status !== "pending") {
+      if (moveError) console.error("updateCarDetails: could not move the car to review", moveError);
+      return {
+        error:
+          "Zapisano. Daty dokumentów są już aktualne, ale auto nadal jest wstrzymane — cofnij je do oczekujących w panelu aut i zatwierdź.",
+      };
+    }
+    revalidatePath("/dashboard");
+    revalidatePath("/admin/cars");
+    revalidatePath(`/auta/${carId}`);
     return {
-      error:
-        "Zapisano, ale auto zostało wstrzymane: data ważności OC lub przeglądu już minęła. Wpisz aktualną datę, żeby je przywrócić.",
+      error: null,
+      success: true,
+      notice:
+        "Zapisano. Daty dokumentów są już aktualne, więc auto przeszło do oczekujących na weryfikację — zatwierdź je w panelu aut.",
     };
   }
 
@@ -374,7 +408,7 @@ export async function updateCarDetails(
 export async function setCarInsuranceDocument(
   carId: string,
   path: string
-): Promise<{ error: string | null; backToReview?: boolean }> {
+): Promise<{ error: string | null; backToReview?: boolean; path?: string }> {
   const { supabase, user, car, isAdmin } = await requireOwnedCar(carId);
   if (!user) redirect("/login");
   if (!car) {
@@ -382,13 +416,35 @@ export async function setCarInsuranceDocument(
   }
 
   // The path comes from the browser, and an owner's save is written with
-  // the service role: only a file uploaded for this car into its owner's
-  // folder (insurance-manager.tsx), never somebody else's.
-  if (!isCarUploadPath(path, car.owner_id, carId)) {
+  // the service role: only a file uploaded for this car into the uploader's
+  // own folder (insurance-manager.tsx) — the only folder the storage INSERT
+  // policy lets a session write to — never somebody else's. That is the
+  // owner's folder, or for an admin editing someone else's car the admin's.
+  // Read before the checks below narrow `path` (a type guard).
+  const fileName = path.slice(path.lastIndexOf("/") + 1);
+  const inOwnerFolder = isCarUploadPath(path, car.owner_id, carId);
+  const inAdminFolder = !inOwnerFolder && isAdmin && isCarUploadPath(path, user.id, carId);
+  if (!inOwnerFolder && !inAdminFolder) {
     return { error: "Nieprawidłowa ścieżka pliku. Odśwież stronę i wgraj polisę ponownie." };
   }
 
   const admin = createAdminClient();
+
+  // An admin's upload moves into the owner's folder before anything points
+  // at it: reading a policy is folder-based too (0020), so a file left in
+  // the admin's folder could never be opened by the owner. Same file name,
+  // so the path keeps the shape car_file_path_allowed (0054) accepts.
+  let storedPath = path;
+  if (inAdminFolder) {
+    storedPath = `${car.owner_id}/${carId}/${fileName}`;
+    const { error: moveError } = await admin.storage.from("car-insurance").move(path, storedPath);
+    if (moveError) {
+      console.error("setCarInsuranceDocument: could not move the admin's upload", { carId, message: moveError.message });
+      // The browser removes its upload after a refusal.
+      return { error: "Nie udało się zapisać polisy. Spróbuj ponownie." };
+    }
+  }
+
   const { data: existing } = await admin
     .from("car_private")
     .select("insurance_document_path")
@@ -399,9 +455,11 @@ export async function setCarInsuranceDocument(
   // owner — a new policy file sends a published car back to review (0054).
   const { error } = await (isAdmin ? supabase : admin)
     .from("car_private")
-    .upsert({ car_id: carId, insurance_document_path: path });
+    .upsert({ car_id: carId, insurance_document_path: storedPath });
 
   if (error) {
+    // A moved file is no longer where the browser would remove it from.
+    if (storedPath !== path) await admin.storage.from("car-insurance").remove([storedPath]);
     return {
       error: carWriteErrorMessage(error, "Nie udało się zapisać polisy. Spróbuj ponownie.", "setCarInsuranceDocument failed"),
     };
@@ -409,7 +467,7 @@ export async function setCarInsuranceDocument(
 
   if (
     existing?.insurance_document_path &&
-    existing.insurance_document_path !== path &&
+    existing.insurance_document_path !== storedPath &&
     isDeletableCarFilePath(existing.insurance_document_path, carId)
   ) {
     await supabase.storage.from("car-insurance").remove([existing.insurance_document_path]);
@@ -421,7 +479,7 @@ export async function setCarInsuranceDocument(
   revalidatePath(`/dashboard/cars/${carId}/edit`);
   revalidatePath("/dashboard");
   revalidatePath(`/auta/${carId}`);
-  return { error: null, backToReview };
+  return { error: null, backToReview, path: storedPath };
 }
 
 export async function addCarPhoto(
@@ -568,6 +626,13 @@ async function deleteCarCore(carId: string, moderation?: CarRemovalModeration): 
     .from("car_images")
     .select("storage_path")
     .eq("car_id", carId);
+  // The OC policy file: car_private goes with the car (cascade), so its path
+  // is read first. Service role: the row is the owner's and the admin's only.
+  const { data: carPrivate } = await createAdminClient()
+    .from("car_private")
+    .select("insurance_document_path")
+    .eq("car_id", carId)
+    .maybeSingle();
 
   // Only this car's own files (<folder>/<car id>/<file>): a row that names
   // another car's photo must not get it deleted.
@@ -581,6 +646,17 @@ async function deleteCarCore(carId: string, moderation?: CarRemovalModeration): 
     return {
       error: carWriteErrorMessage(error, "Nie udało się usunąć auta. Spróbuj ponownie.", "deleteCar failed"),
     };
+  }
+
+  // After the delete, so a refused one keeps its policy. The same check as
+  // the photos: only this car's own file. Service role: an owner's session
+  // could not remove a policy an admin uploaded into another folder.
+  const insurancePath = carPrivate?.insurance_document_path;
+  if (isDeletableCarFilePath(insurancePath, carId)) {
+    const { error: removeError } = await createAdminClient().storage.from("car-insurance").remove([insurancePath]);
+    if (removeError) {
+      console.error("deleteCar: could not remove the policy file", { carId, message: removeError.message });
+    }
   }
 
   if (removal) {
@@ -671,11 +747,16 @@ const RESUME_NEEDS_STATEMENT =
  * this only explains. The order is the critique's: the statement (N3), the
  * identity, the expired documents, then the company, then anything else.
  */
-function resumeRefusalMessage(reason: string | null): string {
+function resumeRefusalMessage(reason: string | null, o: { datesValid?: boolean } = {}): string {
   if (reason === RENTAL_RIGHT_PENDING_REASON) return RESUME_NEEDS_STATEMENT;
   if (isIdentityWithdrawalPause(reason)) return identityResumeBlockedMessage(reason);
   if (reason === DOCUMENTS_EXPIRED_REASON) {
-    return "Nie można wznowić: polisa OC lub badanie techniczne wygasło. Dodaj aktualny dokument i datę w edycji auta — ogłoszenie wróci wtedy do weryfikacji.";
+    // The marker outlives the dates: once they are valid again, only a new
+    // review lifts it (enforce_car_update_rules, 0051), so saying "expired"
+    // would send the owner looking for a problem that is gone.
+    return o.datesValid
+      ? "Nie można wznowić: auto wstrzymaliśmy, gdy wygasła polisa OC lub badanie techniczne, a daty są już aktualne — GoMambo musi jeszcze raz sprawdzić dokumenty. Napisz do nas przez czat, a auto wróci do weryfikacji."
+      : "Nie można wznowić: polisa OC lub badanie techniczne wygasło. Dodaj aktualny dokument i datę w edycji auta — ogłoszenie wróci wtedy do weryfikacji.";
   }
   if (reason === PARTNER_INACTIVE_REASON) {
     return "Wypożyczalnia nie jest w tej chwili aktywna w GoMambo — auta wrócą do katalogu po jej weryfikacji.";
@@ -745,7 +826,8 @@ export async function bulkSetCarStatus(
         carId,
         error:
           nextStatus === "approved"
-            ? resumeRefusalMessage(updated?.rejection_reason ?? null)
+            ? // resumePrecheck has just found the dates valid.
+              resumeRefusalMessage(updated?.rejection_reason ?? null, { datesValid: true })
             : "Nie udało się wstrzymać ogłoszenia. Odśwież stronę i spróbuj ponownie.",
       });
     } else {
@@ -794,7 +876,8 @@ export async function toggleCarPause(carId: string): Promise<{ error: string | n
     return {
       error:
         nextStatus === "approved"
-          ? resumeRefusalMessage(updated?.rejection_reason ?? null)
+          ? // resumePrecheck has just found the dates valid.
+            resumeRefusalMessage(updated?.rejection_reason ?? null, { datesValid: true })
           : "Nie udało się wstrzymać ogłoszenia. Odśwież stronę i spróbuj ponownie.",
     };
   }

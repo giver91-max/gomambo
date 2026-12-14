@@ -6,6 +6,7 @@ import { notifyUser } from "@/lib/notify-user";
 import { SITE_URL } from "@/lib/site";
 import { sendPickupInstructionsIfDue } from "@/lib/pickup-instructions";
 import { depositHoldsPickup } from "@/lib/deposit-service";
+import { purgeWithdrawnPickupSelfie } from "@/lib/biometric-consent";
 
 /**
  * GoMambo's call on a verification the owner wouldn't confirm, the automatic
@@ -48,6 +49,24 @@ export async function resolveBookingVerification(
     return { error: null };
   }
 
+  // The same rule as the host's confirmation: not while the renter's own
+  // identity verification waits to be done again (approve it first in
+  // Weryfikacje tożsamości). The pickup details would be held anyway.
+  if (booking) {
+    const { data: renterIdentity, error: identityError } = await admin
+      .from("identity_verifications")
+      .select("status")
+      .eq("user_id", booking.renter_id)
+      .maybeSingle();
+    if (identityError) return { error: `Nie udało się sprawdzić weryfikacji najemcy: ${identityError.message}` };
+    if (renterIdentity?.status !== "approved") {
+      return {
+        error:
+          "Weryfikacja tożsamości najemcy nie jest teraz zatwierdzona (np. po wycofaniu zgody biometrycznej). Zatwierdź najpierw nową weryfikację tożsamości — do tego czasu dane do odbioru i tak nie zostaną wysłane.",
+      };
+    }
+  }
+
   const { data: approved } = await admin
     .from("booking_verifications")
     .update({
@@ -72,6 +91,9 @@ export async function resolveBookingVerification(
   });
 
   if (booking) {
+    // A selfie whose consent was withdrawn was kept only for this decision.
+    await purgeWithdrawnPickupSelfie(admin, bookingId, booking.renter_id);
+
     // An unpaid deposit holds the pickup details back too
     // (sendPickupInstructionsIfDue), so the promise names it.
     const depositPending = await depositHoldsPickup(admin, bookingId);

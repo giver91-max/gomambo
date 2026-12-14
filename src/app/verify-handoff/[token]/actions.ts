@@ -26,6 +26,7 @@ import type {
 } from "@/types/database";
 import { BIOMETRIC_CONSENT_VERSION } from "@/lib/terms";
 import { rekognitionImageProblem, sniffImageFormat } from "@/lib/verification-image";
+import { sendHeldPickupInstructions } from "@/lib/pickup-instructions";
 
 const CODE_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 30 * 1000;
@@ -53,6 +54,10 @@ const TOO_MANY_CODES_MESSAGE =
 // photos already checked with it. A refresh shows the screen that restarts.
 const CHECKED_WITH_CONSENT_MESSAGE =
   "Zdjęcia z tej sesji sprawdziliśmy już automatycznie za Twoją zgodą. Odśwież stronę — bez porównania twarzy zrobisz je od nowa.";
+// The reverse: going on WITH the consent while the session holds photos taken
+// without it, which the automat never checked (no face, no legibility).
+const TAKEN_WITHOUT_CONSENT_MESSAGE =
+  "Wcześniejsze zdjęcia z tej sesji zrobiono bez zgody na porównanie twarzy, więc automat ich nie sprawdzał. Odśwież stronę — po zaznaczeniu zgody zrobisz je od nowa.";
 
 // Across ALL of a user's sessions: the per-session limits below reset with
 // every new code, and each code is an e-mail through the same Resend account
@@ -64,7 +69,8 @@ const USER_CODE_SENDS_PER_HOUR = 10;
  * biometric consent. biometric_consent is the consent of the latest photo,
  * and that is enough: within one page view the consent does not change, and
  * a page view going on without it after consented photos starts with
- * restartHandoffWithoutConsent, which removes them all.
+ * restartHandoffWithoutConsent, which removes them all (and one going on with
+ * it after photos taken without it, with restartHandoffWithConsent).
  */
 function holdsPhotosCheckedWithConsent(
   handoff: Pick<
@@ -74,6 +80,25 @@ function holdsPhotosCheckedWithConsent(
 ): boolean {
   return (
     handoff.biometric_consent === true &&
+    !!(handoff.document_front_path || handoff.document_back_path || handoff.selfie_path)
+  );
+}
+
+/**
+ * Whether the session holds photos stored WITHOUT the biometric consent — the
+ * automat never looked at them (no face detection, no legibility check), so
+ * a consented finalize must not build an automatic approval on them. Same
+ * reasoning as above: every photo of a session shares the consent of the
+ * latest one, because each switch goes through a restart that removes them.
+ */
+function holdsPhotosTakenWithoutConsent(
+  handoff: Pick<
+    IdentityVerificationHandoff,
+    "biometric_consent" | "document_front_path" | "document_back_path" | "selfie_path"
+  >
+): boolean {
+  return (
+    handoff.biometric_consent !== true &&
     !!(handoff.document_front_path || handoff.document_back_path || handoff.selfie_path)
   );
 }
@@ -270,6 +295,11 @@ export async function uploadHandoffPhoto(
   // AWS — the final screen says so.
   if (!withConsent && holdsPhotosCheckedWithConsent(handoff)) {
     return { error: CHECKED_WITH_CONSENT_MESSAGE };
+  }
+  // With the consent, the photos an automatic approval rests on must all
+  // have been checked on arrival — none taken earlier without it.
+  if (withConsent && holdsPhotosTakenWithoutConsent(handoff)) {
+    return { error: TAKEN_WITHOUT_CONSENT_MESSAGE };
   }
 
   const file = formData.get("file");
@@ -472,6 +502,65 @@ export async function restartHandoffWithoutConsent(token: string): Promise<{ err
     action: "withdrawn",
     context: "identity_phone",
   });
+  return { error: null };
+}
+
+/**
+ * The reverse of restartHandoffWithoutConsent: the consent is ticked on a
+ * session holding photos taken WITHOUT it. Those were never checked on
+ * arrival (no face detection, no legibility check), and an automatic
+ * approval must not rest on them, so they go and the steps start again at
+ * the front. They never left our storage. The consent history gets its line
+ * with the first photo taken with the consent (uploadHandoffPhoto).
+ */
+export async function restartHandoffWithConsent(token: string): Promise<{ error: string | null }> {
+  const admin = createAdminClient();
+  const handoff = await getHandoffByToken(token);
+  if (!handoff) return { error: "Link jest nieprawidłowy lub wygasł." };
+  if (!["claimed", "photos_uploaded"].includes(handoff.status)) {
+    return { error: inactiveMessage(handoff.status) };
+  }
+  if (!holdsPhotosTakenWithoutConsent(handoff)) return { error: null };
+
+  // As in restartHandoffWithoutConsent: the row first, and only as it was
+  // read; files that fail to go below are orphans for the daily clean-up.
+  const { data: cleared, error } = await admin
+    .from("identity_verification_handoffs")
+    .update({
+      status: "claimed",
+      document_front_path: null,
+      document_front_uploaded_at: null,
+      document_back_path: null,
+      document_back_uploaded_at: null,
+      selfie_path: null,
+      selfie_uploaded_at: null,
+      biometric_consent: false,
+      handoff_expires_at: extendedHandoffExpiry(handoff),
+    })
+    .eq("id", handoff.id)
+    .eq("updated_at", handoff.updated_at)
+    .in("status", ["claimed", "photos_uploaded"])
+    .select("id");
+  if (error) {
+    console.error("[verify-handoff] could not restart the session with the consent", error);
+    return { error: "Nie udało się usunąć zdjęć. Spróbuj ponownie." };
+  }
+  if (!cleared || cleared.length === 0) {
+    return { error: "Sesja właśnie się zmieniła. Odśwież stronę i spróbuj ponownie." };
+  }
+
+  // Photos the saved verification still uses stay with it; the next
+  // finalize replaces them.
+  const inUse = await currentVerificationPaths(admin, handoff.user_id);
+  const discard = [handoff.document_front_path, handoff.document_back_path, handoff.selfie_path].filter(
+    (p): p is string => !!p && !inUse.includes(p)
+  );
+  if (discard.length > 0) {
+    const { error: removeError } = await admin.storage.from("id-documents").remove(discard);
+    if (removeError) {
+      console.error("[verify-handoff] could not remove photos taken without the consent", removeError);
+    }
+  }
   return { error: null };
 }
 
@@ -694,6 +783,10 @@ async function finalize(
   // A manual result would say the photos never went to AWS.
   if (consentGiven === false && holdsPhotosCheckedWithConsent(handoff)) {
     return { error: CHECKED_WITH_CONSENT_MESSAGE };
+  }
+  // An automatic result would rest on photos never checked on arrival.
+  if (consentGiven === true && holdsPhotosTakenWithoutConsent(handoff)) {
+    return { error: TAKEN_WITHOUT_CONSENT_MESSAGE };
   }
 
   const [{ data: frontBlob }, { data: selfieBlob }] = await Promise.all([
@@ -923,6 +1016,10 @@ async function finalize(
     previouslyRejected,
     previousRejectionReason: existing?.rejection_reason,
   });
+
+  // Pickup details held back while the identity was not approved (after a
+  // consent withdrawal) go out now.
+  if (autoApproved) await sendHeldPickupInstructions(admin, handoff.user_id);
 
   return {
     error: null,

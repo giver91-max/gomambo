@@ -61,6 +61,24 @@ export async function sendPickupInstructionsIfDue(
     .maybeSingle();
   if (verification && verification.status !== "approved") return false;
 
+  // Nor while the renter's own identity verification is not approved — after
+  // a biometric consent withdrawal it has to be done again, and a pickup
+  // check confirmed before that does not stand in for it. Held, not lost:
+  // sendHeldPickupInstructions runs when the identity is approved again.
+  const { data: renterIdentity, error: identityError } = await admin
+    .from("identity_verifications")
+    .select("status")
+    .eq("user_id", booking.renter_id)
+    .maybeSingle();
+  if (identityError) {
+    console.error("[pickup-instructions] could not read the renter's identity", {
+      bookingId,
+      message: identityError.message,
+    });
+    return false;
+  }
+  if (renterIdentity?.status !== "approved") return false;
+
   const car = booking.cars as unknown as {
     brand: string;
     model: string;
@@ -152,4 +170,37 @@ export async function sendPickupInstructionsIfDue(
   });
 
   return true;
+}
+
+/**
+ * The pickup details held back while the renter's identity verification was
+ * not approved (see sendPickupInstructionsIfDue), sent once it is approved
+ * again — the daily job looks only at trips starting today or tomorrow, so a
+ * trip already under way would otherwise never get them. Called by every
+ * path that approves an identity. Never throws.
+ */
+export async function sendHeldPickupInstructions(
+  admin: SupabaseClient<Database>,
+  renterId: string
+): Promise<void> {
+  try {
+    const { data: due, error } = await admin
+      .from("bookings")
+      .select("id")
+      .eq("renter_id", renterId)
+      .eq("status", "accepted")
+      .eq("payment_status", "paid")
+      .is("pickup_instructions_sent_at", null)
+      .lte("start_date", toISODate(addDays(new Date(), 1)))
+      .gte("end_date", toISODate(new Date()));
+    if (error) {
+      console.error("[pickup-instructions] could not list held instructions", { renterId, message: error.message });
+      return;
+    }
+    for (const booking of due ?? []) {
+      await sendPickupInstructionsIfDue(admin, booking.id);
+    }
+  } catch (err) {
+    console.error("[pickup-instructions] held instructions not sent", { renterId, err });
+  }
 }

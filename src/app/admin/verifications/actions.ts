@@ -13,6 +13,8 @@ import {
   type ModerationAutomation,
 } from "@/lib/moderation-statement";
 import { recordModerationDecision } from "@/lib/moderation-log";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { sendHeldPickupInstructions } from "@/lib/pickup-instructions";
 
 // Both return the problem instead of throwing it: in production Next replaces
 // a thrown server-action message with a generic English one, so the admin
@@ -56,6 +58,12 @@ export async function approveVerification(
       <p><a href="${SITE_URL}/dashboard">Przejdź do panelu →</a></p>
     `,
   });
+
+  // Pickup details held back while the identity was not approved (after a
+  // consent withdrawal) go out now. Service role: they carry the owner's
+  // phone, read from a profile the admin's session would also see, but the
+  // sender is shared with the cron.
+  await sendHeldPickupInstructions(createAdminClient(), verification.user_id);
 
   revalidatePath("/admin/verifications");
   return { error: null };

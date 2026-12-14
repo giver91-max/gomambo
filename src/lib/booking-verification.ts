@@ -16,6 +16,16 @@ export type BookingVerificationStatus =
   | "escalated";
 
 /**
+ * The renter is confirmed before pickup (by the host or by GoMambo) only
+ * while the renter's own identity verification is approved. After a
+ * biometric consent withdrawal it has to be done again — its licence photos
+ * stop being shown to the host meanwhile — and the pickup details are held
+ * until then as well (sendPickupInstructionsIfDue).
+ */
+export const RENTER_IDENTITY_NOT_APPROVED =
+  "Weryfikacja tożsamości najemcy nie jest teraz zatwierdzona — najemca musi ją powtórzyć w swoim profilu. Do tego czasu nie można potwierdzić najemcy przed wydaniem auta, a danych do odbioru nie wyślemy.";
+
+/**
  * Opens the pre-rental re-verification for one booking and tells the renter.
  * Idempotent: the row is keyed on booking_id, so a second call (the cron
  * running again, or a booking made minutes before it fires) changes nothing.

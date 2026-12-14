@@ -122,8 +122,9 @@ export default async function AdminNewCarPage({
               </p>
               <p className="text-muted-foreground">
                 Auto trafi do katalogu, gdy właściciel potwierdzi w swoim panelu oświadczenie o prawie
-                do wynajmu. E-mail z prośbą o potwierdzenie wysyłamy tylko przy pierwszym oczekującym
-                aucie — o kolejnych właściciel dowie się z panelu. Formularz poniżej ma dane tego auta:
+                do wynajmu. E-mail z prośbą o potwierdzenie wysyłamy, gdy właściciel nie ma jeszcze
+                nieprzeczytanego powiadomienia o aucie dodanym w ten sposób — o kolejnych dowie się
+                z panelu. Formularz poniżej ma dane tego auta:
                 zmień numer rejestracyjny, polisę i zdjęcia, żeby dodać kolejne.
               </p>
             </div>
