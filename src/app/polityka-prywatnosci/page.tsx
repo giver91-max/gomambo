@@ -4,7 +4,6 @@ import type { Metadata } from "next";
 import { SiteFooter } from "@/components/site-footer";
 import { BackButton } from "@/components/back-button";
 import { CookieSettingsLink } from "@/components/cookie-settings-link";
-import { SELFIE_RETENTION_DAYS } from "@/lib/terms";
 
 export const metadata: Metadata = {
   title: "Polityka prywatności",
@@ -25,7 +24,7 @@ export default function PolitykaPrywatnosciPage() {
 
         <div className="space-y-2">
           <h1 className="text-2xl font-bold">Polityka prywatności</h1>
-          <p className="text-sm text-muted-foreground">Ostatnia aktualizacja: 11 grudnia 2026</p>
+          <p className="text-sm text-muted-foreground">Ostatnia aktualizacja: 15 grudnia 2026</p>
         </div>
 
         <section className="space-y-2">
@@ -286,18 +285,19 @@ export default function PolitykaPrywatnosciPage() {
               zdjęcia usuwamy w chwili zapisania nowych).
             </li>
             <li>
-              Selfie z weryfikacji tożsamości — do decyzji (zatwierdzenia albo odrzucenia) i
-              jeszcze {SELFIE_RETENTION_DAYS} dni po niej, na wypadek reklamacji lub wyjaśniania
-              nadużyć; po wycofaniu zgody na porównanie twarzy — od razu.
+              Selfie z weryfikacji tożsamości — do kolejnej weryfikacji (poprzednie selfie usuwamy
+              w chwili zapisania nowego) albo do usunięcia konta, na wypadek reklamacji lub
+              wyjaśniania nadużyć; po wycofaniu zgody na porównanie twarzy — od razu.
             </li>
             <li>
-              Selfie zrobione przed odbiorem auta — {SELFIE_RETENTION_DAYS} dni po potwierdzeniu
-              tożsamości przez osobę wydającą auto (albo przez GoMambo), a jeśli do potwierdzenia
-              nie dojdzie — {SELFIE_RETENTION_DAYS} dni po planowanym końcu wynajmu.
+              Selfie zrobione przed odbiorem auta — do usunięcia konta; po wycofaniu zgody na
+              automatyczne porównanie usuwamy je zaraz po potwierdzeniu tożsamości przez osobę
+              wydającą auto (albo przez GoMambo), a jeśli potwierdzenie już nastąpiło — od razu.
             </li>
             <li>
               Zdjęcia z niedokończonej weryfikacji (np. przerwanej sesji na telefonie albo
-              wysyłki, która nie doszła do skutku) — usuwamy automatycznie w ciągu 2 dni.
+              wysyłki, która nie doszła do skutku) — usuwamy, gdy zaczniesz nową weryfikację, a
+              najpóźniej razem z kontem.
             </li>
             <li>
               Wynik automatycznego porównania twarzy i szczegóły automatycznej oceny — do

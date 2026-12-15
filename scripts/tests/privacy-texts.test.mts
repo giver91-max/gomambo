@@ -27,6 +27,7 @@ import {
   identityResumeBlockedMessage,
   isIdentityWithdrawalPause,
 } from "../../src/lib/identity-withdrawal";
+import { SELFIE_RETENTION_ENABLED } from "../../src/lib/selfie-retention";
 
 const ROOT = new URL("../../", import.meta.url);
 const read = (rel: string) => readFileSync(new URL(rel, ROOT), "utf8");
@@ -35,7 +36,7 @@ const flat = (text: string) => text.replace(/\s+/g, " ");
 const STATEMENT_CONDITION = "oświadczenie o prawie do wynajmu";
 
 test("versions: a new biometric consent, the terms unchanged", () => {
-  assert.equal(BIOMETRIC_CONSENT_VERSION, "2026-12-11");
+  assert.equal(BIOMETRIC_CONSENT_VERSION, "2026-12-15");
   assert.equal(CURRENT_TERMS_VERSION, "2026-11-12");
   assert.equal(SELFIE_RETENTION_DAYS, 30);
 });
@@ -46,7 +47,7 @@ test("the biometric consent says who, where, how long and how to withdraw", () =
     "Amazon Rekognition",
     "Amazon Web Services",
     "Unii Europejskiej",
-    "30 dni",
+    "Jak długo",
     "Wycofaj zgodę biometryczną",
     "człowiek",
   ]) {
@@ -86,7 +87,6 @@ test("the privacy policy names every recipient and legal basis", () => {
     "SMSAPI",
     "reCAPTCHA",
     "CookieSettingsLink",
-    "SELFIE_RETENTION_DAYS",
   ]) {
     assert.ok(policy.includes(needle), needle);
   }
@@ -248,4 +248,18 @@ test("without an approved identity there is no pickup confirmation and no pickup
   ]) {
     assert.ok(read(rel).includes("sendHeldPickupInstructions("), rel);
   }
+});
+
+// The texts promise only the deletion that runs. While the age-based job is
+// off, no text may name a period after the decision or an automatic clean-up;
+// switching the job on means restoring that wording (and a new consent
+// version) in the same change.
+test("retention texts match SELFIE_RETENTION_ENABLED", () => {
+  const policy = flat(readFileSync(new URL("src/app/polityka-prywatnosci/page.tsx", ROOT), "utf8"));
+  const section6 = policy.slice(policy.indexOf("6. Okres przechowywania danych"), policy.indexOf("7. Twoje prawa"));
+  const consent = [...BIOMETRIC_CONSENT_DETAILS, BOOKING_SELFIE_RETENTION_NOTE].join("\n");
+  const promisesAge = (text: string) =>
+    /SELFIE_RETENTION_DAYS|\b30 dni\b|w ciągu 2 dni|usuwamy automatycznie/.test(text);
+  assert.equal(promisesAge(section6), SELFIE_RETENTION_ENABLED, "policy section 6");
+  assert.equal(promisesAge(consent), SELFIE_RETENTION_ENABLED, "consent texts");
 });
